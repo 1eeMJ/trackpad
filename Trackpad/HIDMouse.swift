@@ -31,6 +31,9 @@ final class HIDMouse: NSObject, ObservableObject {
     var sensitivity: Double = 1.6
     var scrollSpeed: Double = 1.0
     var invertScroll: Bool = false
+    /// 키보드 단축키(확대·축소, 홈, 앱 전환)를 보내려면 HID 맵에 키보드를 같이 넣는다.
+    /// 아이패드가 이 구성을 거부하면 끄고 다시 페어링한다. 바꾸면 다시 페어링해야 한다.
+    var keyboardEnabled: Bool = UserDefaults.standard.object(forKey: "keyboardEnabled") as? Bool ?? true
 
     // MARK: 내부 상태
     private var manager: CBPeripheralManager?
@@ -47,8 +50,11 @@ final class HIDMouse: NSObject, ObservableObject {
     private var accX: Double = 0
     private var accY: Double = 0
     private var accWheel: Double = 0
+    private var accPan: Double = 0
     private var buttons: UInt8 = 0
     private var buttonsDirty = false
+    private var keyMod: UInt8 = 0
+    private var keyCode: UInt8 = 0
 
     // MARK: - 시작 / 정지
 
@@ -79,10 +85,43 @@ final class HIDMouse: NSObject, ObservableObject {
         accY += dy * sensitivity
     }
 
-    func scroll(dy: Double) {
-        // 손가락을 위로 밀면(dy < 0) 트랙패드처럼 내용이 위로 올라가게 한다.
+    func scroll(dx: Double, dy: Double) {
         let sign: Double = invertScroll ? -1 : 1
         accWheel += dy * 0.12 * scrollSpeed * sign
+        accPan -= dx * 0.12 * scrollSpeed * sign
+    }
+
+    /// 단축키 한 번 누르고 떼기. mod: 0x08 = Command
+    func pressKey(_ key: UInt8, mod: UInt8 = 0) {
+        guard keyboardEnabled else { return }
+        keyMod = mod
+        keyCode = key
+        buttonsDirty = true
+        flush(force: true)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+            guard let self = self else { return }
+            self.keyMod = 0
+            self.keyCode = 0
+            self.buttonsDirty = true
+            self.flush(force: true)
+        }
+    }
+
+    /// 키보드 포함 여부를 바꾼 뒤 서비스를 다시 등록한다.
+    func setKeyboardEnabled(_ on: Bool) {
+        guard on != keyboardEnabled else { return }
+        keyboardEnabled = on
+        UserDefaults.standard.set(on, forKey: "keyboardEnabled")
+        guard let manager = manager, manager.state == .poweredOn else { return }
+        note(on ? "제스처 단축키 켬. 아이패드에서 기기를 지우고 다시 페어링하세요"
+                : "제스처 단축키 끔. 아이패드에서 기기를 지우고 다시 페어링하세요")
+        manager.stopAdvertising()
+        manager.removeAllServices()
+        reportSubscribed = false
+        bootSubscribed = false
+        state = .idle
+        pendingServices = buildServices()
+        addNextService()
     }
 
     func setButton(_ mask: UInt8, down: Bool) {
@@ -115,10 +154,12 @@ final class HIDMouse: NSObject, ObservableObject {
         let x = Int8(clamping: Int(accX.rounded(.towardZero)))
         let y = Int8(clamping: Int(accY.rounded(.towardZero)))
         let w = Int8(clamping: Int(accWheel.rounded(.towardZero)))
-        guard force || buttonsDirty || x != 0 || y != 0 || w != 0 else { return }
+        let pan = Int8(clamping: Int(accPan.rounded(.towardZero)))
+        guard force || buttonsDirty || x != 0 || y != 0 || w != 0 || pan != 0 else { return }
         accX -= Double(x)
         accY -= Double(y)
         accWheel -= Double(w)
+        accPan -= Double(pan)
         buttonsDirty = false
 
         guard let ch = activeChar else { return }
@@ -126,7 +167,12 @@ final class HIDMouse: NSObject, ObservableObject {
         if ch === bootChar {
             packet = Data([buttons, UInt8(bitPattern: x), UInt8(bitPattern: y)])
         } else {
-            packet = Data([buttons, UInt8(bitPattern: x), UInt8(bitPattern: y), UInt8(bitPattern: w)])
+            var d = Data([buttons, UInt8(bitPattern: x), UInt8(bitPattern: y),
+                          UInt8(bitPattern: w), UInt8(bitPattern: pan)])
+            if keyboardEnabled {
+                d.append(contentsOf: [keyMod, 0, keyCode, 0, 0, 0, 0, 0])
+            }
+            packet = d
         }
         send(packet, on: ch)
     }
@@ -204,9 +250,9 @@ final class HIDMouse: NSObject, ObservableObject {
     private func readValue(_ uuid: CBUUID) -> Data? {
         switch HID.short(uuid) {
         case "2A4A": return HID.hidInformationValue
-        case "2A4B": return HID.mouseReportMap
+        case "2A4B": return keyboardEnabled ? HID.mouseReportMap + HID.keyboardReportMap : HID.mouseReportMap
         case "2A4E": return Data([protocolMode])
-        case "2A4D": return Data([0, 0, 0, 0])
+        case "2A4D": return Data(repeating: 0, count: keyboardEnabled ? 13 : 5)
         case "2A33": return Data([0, 0, 0])
         case "2A29": return Data("Trackpad".utf8)
         case "2A24": return Data("TP-01".utf8)
@@ -375,7 +421,7 @@ enum HID {
     /// USB 벤더 ID 소스, 임의 VID/PID, 버전 1.0
     static let pnpIDValue = Data([0x02, 0x34, 0x12, 0x01, 0x00, 0x00, 0x01])
 
-    /// 버튼 3개 + X + Y + 휠. Report ID 없음, 입력 보고서 4바이트.
+    /// 버튼 3개 + X + Y + 세로 휠 + 가로 휠(AC Pan). Report ID 없음, 5바이트.
     static let mouseReportMap = Data([
         0x05, 0x01,       // Usage Page (Generic Desktop)
         0x09, 0x02,       // Usage (Mouse)
@@ -402,7 +448,49 @@ enum HID {
         0x75, 0x08,       //     Report Size (8)
         0x95, 0x03,       //     Report Count (3)
         0x81, 0x06,       //     Input (Data, Var, Rel)
+        0x05, 0x0C,       //     Usage Page (Consumer)
+        0x0A, 0x38, 0x02, //     Usage (AC Pan)
+        0x15, 0x81,       //     Logical Minimum (-127)
+        0x25, 0x7F,       //     Logical Maximum (127)
+        0x75, 0x08,       //     Report Size (8)
+        0x95, 0x01,       //     Report Count (1)
+        0x81, 0x06,       //     Input (Data, Var, Rel)
         0xC0,             //   End Collection
         0xC0              // End Collection
     ])
+
+    /// 단축키용 키보드. Report ID 없이 마우스 5바이트 뒤에 8바이트가 이어진다:
+    /// [modifier, reserved, key1..key6]
+    static let keyboardReportMap = Data([
+        0x05, 0x01,       // Usage Page (Generic Desktop)
+        0x09, 0x06,       // Usage (Keyboard)
+        0xA1, 0x01,       // Collection (Application)
+        0x05, 0x07,       //   Usage Page (Keyboard)
+        0x19, 0xE0,       //   Usage Minimum (Left Control)
+        0x29, 0xE7,       //   Usage Maximum (Right GUI)
+        0x15, 0x00,       //   Logical Minimum (0)
+        0x25, 0x01,       //   Logical Maximum (1)
+        0x75, 0x01,       //   Report Size (1)
+        0x95, 0x08,       //   Report Count (8)
+        0x81, 0x02,       //   Input (Data, Var, Abs) modifiers
+        0x95, 0x01,       //   Report Count (1)
+        0x75, 0x08,       //   Report Size (8)
+        0x81, 0x01,       //   Input (Const) reserved
+        0x95, 0x06,       //   Report Count (6)
+        0x75, 0x08,       //   Report Size (8)
+        0x15, 0x00,       //   Logical Minimum (0)
+        0x25, 0x65,       //   Logical Maximum (101)
+        0x05, 0x07,       //   Usage Page (Keyboard)
+        0x19, 0x00,       //   Usage Minimum (0)
+        0x29, 0x65,       //   Usage Maximum (101)
+        0x81, 0x00,       //   Input (Data, Array) keys
+        0xC0              // End Collection
+    ])
+
+    // 키 코드 (HID Usage)
+    static let keyH: UInt8 = 0x0B
+    static let keyTab: UInt8 = 0x2B
+    static let keyEqual: UInt8 = 0x2E
+    static let keyMinus: UInt8 = 0x2D
+    static let modCommand: UInt8 = 0x08
 }

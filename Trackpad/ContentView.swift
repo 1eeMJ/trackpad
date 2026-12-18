@@ -5,6 +5,7 @@ struct ContentView: View {
     @AppStorage("sensitivity") private var sensitivity: Double = 1.6
     @AppStorage("scrollSpeed") private var scrollSpeed: Double = 1.0
     @AppStorage("invertScroll") private var invertScroll: Bool = false
+    @AppStorage("keyboardEnabled") private var keyboardEnabled: Bool = true
     @State private var showSettings = false
 
     var body: some View {
@@ -27,7 +28,7 @@ struct ContentView: View {
 
             TouchSurface(mouse: mouse)
                 .overlay(alignment: .bottom) {
-                    Text("한 손가락 이동 · 탭 클릭 · 두 손가락 탭 우클릭 · 두 손가락 스크롤 · 꾹 누르고 드래그")
+                    Text("탭 클릭 · 탭 후 다시 눌러 드래그 · 두 손가락 탭 우클릭·스크롤·확대\n세 손가락 위로 홈 · 좌우로 앱 전환")
                         .font(.caption2)
                         .foregroundStyle(.white.opacity(0.35))
                         .multilineTextAlignment(.center)
@@ -51,10 +52,12 @@ struct ContentView: View {
         .onChange(of: sensitivity) { _ in applySettings() }
         .onChange(of: scrollSpeed) { _ in applySettings() }
         .onChange(of: invertScroll) { _ in applySettings() }
+        .onChange(of: keyboardEnabled) { on in mouse.setKeyboardEnabled(on) }
         .sheet(isPresented: $showSettings) {
             SettingsView(sensitivity: $sensitivity,
                          scrollSpeed: $scrollSpeed,
-                         invertScroll: $invertScroll)
+                         invertScroll: $invertScroll,
+                         keyboardEnabled: $keyboardEnabled)
                 .environmentObject(mouse)
         }
     }
@@ -92,6 +95,7 @@ struct SettingsView: View {
     @Binding var sensitivity: Double
     @Binding var scrollSpeed: Double
     @Binding var invertScroll: Bool
+    @Binding var keyboardEnabled: Bool
 
     var body: some View {
         NavigationStack {
@@ -106,6 +110,11 @@ struct SettingsView: View {
                         Slider(value: $scrollSpeed, in: 0.3...3.0, step: 0.1)
                     }
                     Toggle("스크롤 방향 반대로", isOn: $invertScroll)
+                }
+                Section {
+                    Toggle("제스처 단축키 (확대, 홈, 앱 전환)", isOn: $keyboardEnabled)
+                } footer: {
+                    Text("마우스에 키보드를 함께 붙여 단축키를 보냅니다. 켜고 끈 뒤에는 아이패드에서 이 기기를 지우고 다시 연결해야 합니다. 연결이 안 되면 꺼 보세요.")
                 }
                 Section("다시 연결") {
                     Button("광고 다시 시작") { mouse.start() }
