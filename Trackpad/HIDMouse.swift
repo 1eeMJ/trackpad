@@ -94,32 +94,41 @@ final class HIDMouse: NSObject, ObservableObject {
 
     /// 단축키 한 번 누르고 떼기. mod: 0x08 = Command
     func pressKey(_ key: UInt8, mod: UInt8 = 0) {
-        guard keyboardEnabled else { return }
-        keyMod = mod
-        keyCode = key
-        buttonsDirty = true
-        flush(force: true)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
-            guard let self = self else { return }
-            self.keyMod = 0
-            self.keyCode = 0
-            self.buttonsDirty = true
-            self.flush(force: true)
-        }
+        guard keyboardEnabled, keyQueue.count < 24 else { return }
+        // 수정키를 먼저 누르고, 키를 누르고, 키를 떼고, 수정키를 뗀다.
+        // 한 보고서에 몰아 보내면 아이패드가 놓치는 경우가 있어서 프레임을 나눠 보낸다.
+        if mod != 0 { keyQueue.append(KeyFrame(mod: mod, key: 0, consumer: 0, ticks: 2)) }
+        keyQueue.append(KeyFrame(mod: mod, key: key, consumer: 0, ticks: 3))
+        if mod != 0 { keyQueue.append(KeyFrame(mod: mod, key: 0, consumer: 0, ticks: 2)) }
+        keyQueue.append(KeyFrame(mod: 0, key: 0, consumer: 0, ticks: 2))
     }
 
-    /// 홈 같은 미디어 키(Consumer Control) 한 번 누르고 떼기.
+    /// 홈 같은 시스템 키(Consumer Control) 한 번 누르고 떼기.
     func pressConsumer(_ usage: UInt16) {
-        guard keyboardEnabled else { return }
-        consumer = usage
+        guard keyboardEnabled, keyQueue.count < 24 else { return }
+        keyQueue.append(KeyFrame(mod: 0, key: 0, consumer: usage, ticks: 5))
+        keyQueue.append(KeyFrame(mod: 0, key: 0, consumer: 0, ticks: 2))
+    }
+
+    private struct KeyFrame {
+        let mod: UInt8
+        let key: UInt8
+        let consumer: UInt16
+        let ticks: Int
+    }
+    private var keyQueue: [KeyFrame] = []
+    private var keyHoldTicks = 0
+
+    /// 화면 갱신마다 키 상태를 한 단계씩 진행한다.
+    private func advanceKeys() {
+        if keyHoldTicks > 0 { keyHoldTicks -= 1; return }
+        guard !keyQueue.isEmpty else { return }
+        let f = keyQueue.removeFirst()
+        keyMod = f.mod
+        keyCode = f.key
+        consumer = f.consumer
+        keyHoldTicks = f.ticks - 1
         buttonsDirty = true
-        flush(force: true)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
-            guard let self = self else { return }
-            self.consumer = 0
-            self.buttonsDirty = true
-            self.flush(force: true)
-        }
     }
 
     /// 키보드 포함 여부를 바꾼 뒤 서비스를 다시 등록한다.
@@ -155,6 +164,7 @@ final class HIDMouse: NSObject, ObservableObject {
     // MARK: - 전송
 
     @objc private func tick() {
+        advanceKeys()
         flush(force: false)
     }
 
