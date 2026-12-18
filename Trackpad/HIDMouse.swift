@@ -34,17 +34,37 @@ final class HIDMouse: NSObject, ObservableObject {
     /// 키보드 단축키(확대·축소, 홈, 앱 전환)를 보내려면 HID 맵에 키보드를 같이 넣는다.
     /// 아이패드가 이 구성을 거부하면 끄고 다시 페어링한다. 바꾸면 다시 페어링해야 한다.
     var keyboardEnabled: Bool = UserDefaults.standard.object(forKey: "keyboardEnabled") as? Bool ?? true
+    /// 진짜 트랙패드 모드(실험). 마우스 대신 "트랙패드 달린 키보드"로 붙어서
+    /// 손가락 좌표를 그대로 보내고, 제스처는 아이패드가 직접 판단한다.
+    /// 애플 액세서리 설계 가이드 14.2 "Keyboards Integrating a Trackpad" 형식.
+    private(set) var touchpadMode: Bool = UserDefaults.standard.bool(forKey: "touchpadMode")
 
     // MARK: 내부 상태
     private var manager: CBPeripheralManager?
     private var reportChar: CBMutableCharacteristic?
     private var bootChar: CBMutableCharacteristic?
+    // 트랙패드 모드용
+    private var kbChar: CBMutableCharacteristic?
+    private var tpChar: CBMutableCharacteristic?
+    private var tpFeatureChar: CBMutableCharacteristic?
+    private var kbSubscribed = false
+    private var tpSubscribed = false
+    private var surfaceOn = true
+    private var contacts: [Contact?] = Array(repeating: nil, count: HID.maxContacts)
+    private var tpDirty = false
+    private var keyDirty = false
+
+    private struct Contact {
+        var x: UInt16
+        var y: UInt16
+        var down: Bool
+    }
     private var pendingServices: [CBMutableService] = []
     private var reportSubscribed = false
     private var bootSubscribed = false
     private var protocolMode: UInt8 = 1   // 1 = Report, 0 = Boot
     private var canSend = true
-    private var queued: (Data, CBMutableCharacteristic)?
+    private var queued: [(Data, CBMutableCharacteristic)] = []
 
     private var link: CADisplayLink?
     private var accX: Double = 0
@@ -68,6 +88,7 @@ final class HIDMouse: NSObject, ObservableObject {
         }
         if link == nil {
             let l = CADisplayLink(target: self, selector: #selector(tick))
+            l.preferredFramesPerSecond = 60
             l.add(to: .main, forMode: .common)
             link = l
         }
@@ -94,7 +115,7 @@ final class HIDMouse: NSObject, ObservableObject {
 
     /// 단축키 한 번 누르고 떼기. mod: 0x08 = Command
     func pressKey(_ key: UInt8, mod: UInt8 = 0) {
-        guard keyboardEnabled, keyQueue.count < 24 else { return }
+        guard keyboardEnabled || touchpadMode, keyQueue.count < 24 else { return }
         // 수정키를 먼저 누르고, 키를 누르고, 키를 떼고, 수정키를 뗀다.
         // 한 보고서에 몰아 보내면 아이패드가 놓치는 경우가 있어서 프레임을 나눠 보낸다.
         if mod != 0 { keyQueue.append(KeyFrame(mod: mod, key: 0, consumer: 0, ticks: 2)) }
@@ -129,6 +150,7 @@ final class HIDMouse: NSObject, ObservableObject {
         consumer = f.consumer
         keyHoldTicks = f.ticks - 1
         buttonsDirty = true
+        keyDirty = true
     }
 
     /// 키보드 포함 여부를 바꾼 뒤 서비스를 다시 등록한다.
@@ -136,21 +158,56 @@ final class HIDMouse: NSObject, ObservableObject {
         guard on != keyboardEnabled else { return }
         keyboardEnabled = on
         UserDefaults.standard.set(on, forKey: "keyboardEnabled")
-        guard let manager = manager, manager.state == .poweredOn else { return }
         note(on ? "제스처 단축키 켬. 아이패드에서 기기를 지우고 다시 페어링하세요"
                 : "제스처 단축키 끔. 아이패드에서 기기를 지우고 다시 페어링하세요")
+        rebuild()
+    }
+
+    /// 진짜 트랙패드 모드를 켜고 끈다. 설명서가 바뀌므로 다시 페어링해야 한다.
+    func setTouchpadMode(_ on: Bool) {
+        guard on != touchpadMode else { return }
+        touchpadMode = on
+        UserDefaults.standard.set(on, forKey: "touchpadMode")
+        note(on ? "트랙패드 모드 켬. 아이패드에서 기기를 지우고 다시 페어링하세요"
+                : "트랙패드 모드 끔. 아이패드에서 기기를 지우고 다시 페어링하세요")
+        rebuild()
+    }
+
+    private func rebuild() {
+        guard let manager = manager, manager.state == .poweredOn else { return }
         manager.stopAdvertising()
         manager.removeAllServices()
         reportSubscribed = false
         bootSubscribed = false
+        kbSubscribed = false
+        tpSubscribed = false
+        queued.removeAll()
+        canSend = true
         state = .idle
         pendingServices = buildServices()
         addNextService()
     }
 
+    // MARK: - 트랙패드 모드 입력
+
+    /// 손가락 하나의 위치. x, y는 터치 영역 안에서 0~1 비율.
+    func setContact(slot: Int, x: Double, y: Double, down: Bool) {
+        guard slot >= 0, slot < HID.maxContacts else { return }
+        let cx = UInt16(max(0, min(1, x)) * Double(HID.touchpadMaxX))
+        let cy = UInt16(max(0, min(1, y)) * Double(HID.touchpadMaxY))
+        if down {
+            contacts[slot] = Contact(x: cx, y: cy, down: true)
+        } else if contacts[slot] != nil {
+            // 뗀 손가락은 한 번 더 tip=0, confidence=1로 보낸 뒤 지운다.
+            contacts[slot]?.down = false
+        }
+        tpDirty = true
+    }
+
     func setButton(_ mask: UInt8, down: Bool) {
         if down { buttons |= mask } else { buttons &= ~mask }
         buttonsDirty = true
+        tpDirty = true
         flush(force: true)
     }
 
@@ -176,6 +233,7 @@ final class HIDMouse: NSObject, ObservableObject {
     }
 
     private func flush(force: Bool) {
+        if touchpadMode { flushTouchpad(); return }
         let x = Int8(clamping: Int(accX.rounded(.towardZero)))
         let y = Int8(clamping: Int(accY.rounded(.towardZero)))
         let w = Int8(clamping: Int(accWheel.rounded(.towardZero)))
@@ -203,11 +261,57 @@ final class HIDMouse: NSObject, ObservableObject {
         send(packet, on: ch)
     }
 
+    private func flushTouchpad() {
+        if keyDirty {
+            keyDirty = false
+            if kbSubscribed, let kb = kbChar {
+                send(Data([keyMod, 0, keyCode, 0, 0, 0, 0, 0]), on: kb)
+            }
+        }
+        let anyContact = contacts.contains { $0 != nil }
+        // 손가락이 닿아 있는 동안은 움직이지 않아도 계속 보낸다 (가이드 예시는 60Hz).
+        guard tpDirty || anyContact else { return }
+        tpDirty = false
+
+        let scan = UInt16(truncatingIfNeeded: Int(CACurrentMediaTime() * 10_000))
+        var d = Data([UInt8(scan & 0xFF), UInt8(scan >> 8), buttons & 0x03])
+        for i in 0..<HID.maxContacts {
+            guard let c = contacts[i] else {
+                d.append(contentsOf: [0, 0, 0, 0])
+                continue
+            }
+            let tip: UInt8 = c.down ? 1 : 0
+            let flags = tip | (1 << 1) | (UInt8(i) << 2)   // tip, confidence, 손가락 번호
+            d.append(flags)
+            d.append(UInt8(c.x & 0xFF))
+            d.append(UInt8((c.x >> 8) & 0x0F) | UInt8((c.y & 0x0F) << 4))
+            d.append(UInt8((c.y >> 4) & 0xFF))
+            if !c.down { contacts[i] = nil }
+        }
+        // 마지막 손가락을 뗀 뒤 빈 보고서를 한 번 더 보내서 정리한다.
+        if !contacts.contains(where: { $0 != nil }) && anyContact { tpDirty = true }
+
+        if tpSubscribed, surfaceOn || buttons != 0, let tp = tpChar {
+            send(d, on: tp)
+        }
+    }
+
     private func send(_ data: Data, on ch: CBMutableCharacteristic) {
         guard let manager = manager, manager.state == .poweredOn else { return }
-        guard canSend else { queued = (data, ch); return }
+        guard canSend else { enqueue(data, ch); return }
         canSend = manager.updateValue(data, for: ch, onSubscribedCentrals: nil)
-        if !canSend { queued = (data, ch) }
+        if !canSend { enqueue(data, ch) }
+    }
+
+    /// 보내지 못한 보고서를 쌓는다. 같은 특성의 마지막 값만 남기되,
+    /// 키 입력은 순서가 중요해서 몇 개까지는 그대로 둔다.
+    private func enqueue(_ data: Data, _ ch: CBMutableCharacteristic) {
+        if ch !== kbChar, let i = queued.lastIndex(where: { $0.1 === ch }), i == queued.count - 1 {
+            queued[i] = (data, ch)
+        } else {
+            queued.append((data, ch))
+            if queued.count > 16 { queued.removeFirst(queued.count - 16) }
+        }
     }
 
     // MARK: - GATT 구성
@@ -230,15 +334,32 @@ final class HIDMouse: NSObject, ObservableObject {
         let map = makeChar(HID.reportMap, [.read], encRead)
         let mode = makeChar(HID.protocolMode, [.read, .write], encRW)
 
-        let report = makeChar(HID.report, [.read, .notify], encRead)
-        report.descriptors = [CBMutableDescriptor(type: HID.reportReference,
-                                                  value: HID.reportReferenceValue)]
-        let boot = makeChar(HID.bootMouseInput, [.read, .notify], encRead)
-        reportChar = report
-        bootChar = boot
-
         let hid = CBMutableService(type: HID.service, primary: true)
-        hid.characteristics = [info, control, map, mode, report, boot]
+        if touchpadMode {
+            let kb = makeChar(HID.report, [.read, .notify], encRead)
+            kb.descriptors = [CBMutableDescriptor(type: HID.reportReference, value: Data([0x01, 0x01]))]
+            let tp = makeChar(HID.report, [.read, .notify], encRead)
+            tp.descriptors = [CBMutableDescriptor(type: HID.reportReference, value: Data([0x03, 0x01]))]
+            let feat = makeChar(HID.report, [.read, .write], encRW)
+            feat.descriptors = [CBMutableDescriptor(type: HID.reportReference, value: Data([0x03, 0x03]))]
+            kbChar = kb
+            tpChar = tp
+            tpFeatureChar = feat
+            reportChar = nil
+            bootChar = nil
+            hid.characteristics = [info, control, map, mode, kb, tp, feat]
+        } else {
+            let report = makeChar(HID.report, [.read, .notify], encRead)
+            report.descriptors = [CBMutableDescriptor(type: HID.reportReference,
+                                                      value: HID.reportReferenceValue)]
+            let boot = makeChar(HID.bootMouseInput, [.read, .notify], encRead)
+            reportChar = report
+            bootChar = boot
+            kbChar = nil
+            tpChar = nil
+            tpFeatureChar = nil
+            hid.characteristics = [info, control, map, mode, report, boot]
+        }
 
         let dis = CBMutableService(type: HID.deviceInformation, primary: true)
         dis.characteristics = [
@@ -273,8 +394,14 @@ final class HIDMouse: NSObject, ObservableObject {
         ])
     }
 
-    private func readValue(_ uuid: CBUUID) -> Data? {
-        switch HID.short(uuid) {
+    private func readValue(_ ch: CBCharacteristic) -> Data? {
+        if touchpadMode {
+            if ch === kbChar { return Data(repeating: 0, count: 8) }
+            if ch === tpChar { return Data(repeating: 0, count: HID.touchpadReportLength) }
+            if ch === tpFeatureChar { return HID.touchpadFeature(surfaceOn: surfaceOn) }
+            if HID.short(ch.uuid) == "2A4B" { return HID.keyboardReportMapWithID + HID.touchpadReportMap }
+        }
+        switch HID.short(ch.uuid) {
         case "2A4A": return HID.hidInformationValue
         case "2A4B": return keyboardEnabled
             ? HID.mouseReportMap + HID.keyboardReportMap + HID.consumerReportMap
@@ -350,7 +477,7 @@ extension HIDMouse: CBPeripheralManagerDelegate {
 
     func peripheralManager(_ peripheral: CBPeripheralManager, didReceiveRead request: CBATTRequest) {
         note("읽기 요청 \(HID.short(request.characteristic.uuid)) offset \(request.offset)")
-        guard let full = readValue(request.characteristic.uuid) else {
+        guard let full = readValue(request.characteristic) else {
             peripheral.respond(to: request, withResult: .attributeNotFound)
             return
         }
@@ -365,6 +492,12 @@ extension HIDMouse: CBPeripheralManagerDelegate {
     }
 
     func peripheralManager(_ peripheral: CBPeripheralManager, didReceiveWrite requests: [CBATTRequest]) {
+        for r in requests where r.characteristic === tpFeatureChar {
+            if let v = r.value?.first {
+                surfaceOn = (v & 0x01) != 0
+                note("트랙패드 표면 \(surfaceOn ? "켜짐" : "꺼짐(클릭만)")")
+            }
+        }
         for r in requests where HID.short(r.characteristic.uuid) == "2A4E" {
             if let v = r.value?.first {
                 protocolMode = v == 0 ? 0 : 1
@@ -380,15 +513,20 @@ extension HIDMouse: CBPeripheralManagerDelegate {
                            didSubscribeTo characteristic: CBCharacteristic) {
         if characteristic === reportChar { reportSubscribed = true }
         if characteristic === bootChar { bootSubscribed = true }
+        if characteristic === kbChar { kbSubscribed = true }
+        if characteristic === tpChar { tpSubscribed = true }
         state = .connected
-        note("아이패드가 연결됨 (\(HID.short(characteristic.uuid)) 구독)")
+        let which = characteristic === tpChar ? "트랙패드" : characteristic === kbChar ? "키보드" : HID.short(characteristic.uuid)
+        note("연결됨 (\(which) 구독, 한 번에 \(central.maximumUpdateValueLength)바이트)")
     }
 
     func peripheralManager(_ peripheral: CBPeripheralManager, central: CBCentral,
                            didUnsubscribeFrom characteristic: CBCharacteristic) {
         if characteristic === reportChar { reportSubscribed = false }
         if characteristic === bootChar { bootSubscribed = false }
-        if !reportSubscribed && !bootSubscribed {
+        if characteristic === kbChar { kbSubscribed = false }
+        if characteristic === tpChar { tpSubscribed = false }
+        if !reportSubscribed && !bootSubscribed && !kbSubscribed && !tpSubscribed {
             state = .advertising
             note("연결 끊김")
         }
@@ -396,8 +534,8 @@ extension HIDMouse: CBPeripheralManagerDelegate {
 
     func peripheralManagerIsReady(toUpdateSubscribers peripheral: CBPeripheralManager) {
         canSend = true
-        if let q = queued {
-            queued = nil
+        while canSend, !queued.isEmpty {
+            let q = queued.removeFirst()
             send(q.0, on: q.1)
         }
     }
@@ -531,6 +669,108 @@ enum HID {
     ])
 
     static let consumerHome: UInt16 = 0x0223   // AC Home
+
+    // MARK: 트랙패드 모드 (애플 액세서리 설계 가이드 14.2, 14.3.2 예시를 따름)
+
+    /// 보고서 길이 제한(기본 20바이트) 안에 들어가게 손가락 4개까지만 보낸다.
+    static let maxContacts = 4
+    /// 좌표 단위 0.1mm. 아이폰 화면 터치 영역 크기와 비슷하게 잡았다 (60mm x 100mm).
+    static let touchpadMaxX = 600
+    static let touchpadMaxY = 1000
+    /// 스캔 시간 2 + 버튼 1 + 손가락당 4
+    static let touchpadReportLength = 3 + maxContacts * 4
+
+    /// Report ID 1을 붙인 키보드. 가이드는 모든 보고서에 Report ID를 요구한다.
+    static let keyboardReportMapWithID: Data = {
+        var d = keyboardReportMap
+        d.insert(contentsOf: [0x85, 0x01], at: 6)   // Collection(Application) 바로 뒤
+        return d
+    }()
+
+    /// Surface Switch(1비트) + Report Rate(15비트, 60Hz)
+    static func touchpadFeature(surfaceOn: Bool) -> Data {
+        let v: UInt16 = (surfaceOn ? 1 : 0) | (60 << 1)
+        return Data([UInt8(v & 0xFF), UInt8(v >> 8)])
+    }
+
+    static let touchpadReportMap: Data = {
+        func le16(_ v: Int) -> [UInt8] { [UInt8(v & 0xFF), UInt8(v >> 8)] }
+        var d: [UInt8] = [
+            0x05, 0x0D,                   // Usage Page (Digitizer)
+            0x09, 0x05,                   // Usage (Touch Pad)
+            0xA1, 0x01,                   // Collection (Application)
+            0x85, 0x03,                   //   Report ID (3)
+            0x15, 0x00,                   //   Logical Minimum (0)
+            0x27, 0xFF, 0xFF, 0x00, 0x00, //   Logical Maximum (65535)
+            0x09, 0x56,                   //   Usage (Scan Time)
+            0x75, 0x10,                   //   Report Size (16)
+            0x95, 0x01,                   //   Report Count (1)
+            0x81, 0x02,                   //   Input (Data, Var, Abs)
+            0x25, 0x01,                   //   Logical Maximum (1)
+            0x75, 0x01,                   //   Report Size (1)
+            0x09, 0x57,                   //   Usage (Surface Switch)
+            0xB1, 0x02,                   //   Feature (Data, Var, Abs)
+            0x26, 0xFF, 0x7F,             //   Logical Maximum (32767)
+            0x75, 0x0F,                   //   Report Size (15)
+            0x09, 0xA1,                   //   Usage (Report Rate)
+            0xB1, 0x02,                   //   Feature (Data, Var, Abs)
+            0x05, 0x09,                   //   Usage Page (Button)
+            0x25, 0x01,                   //   Logical Maximum (1)
+            0x19, 0x01,                   //   Usage Minimum (1)
+            0x29, 0x02,                   //   Usage Maximum (2)
+            0x95, 0x02,                   //   Report Count (2)
+            0x75, 0x01,                   //   Report Size (1)
+            0x81, 0x02,                   //   Input (Data, Var, Abs)
+            0x95, 0x06,                   //   Report Count (6)
+            0x81, 0x01,                   //   Input (Const) padding
+        ]
+        let xMax = le16(touchpadMaxX)
+        let yMax = le16(touchpadMaxY)
+        for _ in 0..<maxContacts {
+            let head: [UInt8] = [
+                0x05, 0x0D,               //   Usage Page (Digitizer)
+                0x09, 0x22,               //   Usage (Finger)
+                0xA1, 0x00,               //   Collection (Physical)
+                0x45, 0x00,               //     Physical Maximum (0)
+                0x55, 0x00,               //     Unit Exponent (0)
+                0x65, 0x00,               //     Unit (None)
+                0x25, 0x01,               //     Logical Maximum (1)
+                0x09, 0x42,               //     Usage (Tip Switch)
+                0x09, 0x47,               //     Usage (Confidence)
+                0x75, 0x01,               //     Report Size (1)
+                0x95, 0x02,               //     Report Count (2)
+                0x81, 0x02,               //     Input (Data, Var, Abs)
+                0x09, 0x38,               //     Usage (Transducer Index)
+                0x25, 0x05,               //     Logical Maximum (5)
+                0x75, 0x06,               //     Report Size (6)
+                0x95, 0x01,               //     Report Count (1)
+                0x81, 0x02,               //     Input (Data, Var, Abs)
+                0x05, 0x01,               //     Usage Page (Generic Desktop)
+                0x35, 0x00,               //     Physical Minimum (0)
+            ]
+            d.append(contentsOf: head)
+            d.append(0x46); d.append(contentsOf: xMax)   // Physical Maximum (0.1mm)
+            d.append(0x26); d.append(contentsOf: xMax)   // Logical Maximum
+            let xPart: [UInt8] = [
+                0x75, 0x0C,               //     Report Size (12)
+                0x55, 0x0E,               //     Unit Exponent (-2)
+                0x65, 0x11,               //     Unit (cm)
+                0x09, 0x30,               //     Usage (X)
+                0x81, 0x02,               //     Input (Data, Var, Abs)
+            ]
+            d.append(contentsOf: xPart)
+            d.append(0x46); d.append(contentsOf: yMax)
+            d.append(0x26); d.append(contentsOf: yMax)
+            let yPart: [UInt8] = [
+                0x09, 0x31,               //     Usage (Y)
+                0x81, 0x02,               //     Input (Data, Var, Abs)
+                0xC0,                     //   End Collection
+            ]
+            d.append(contentsOf: yPart)
+        }
+        d.append(0xC0)                    // End Collection
+        return Data(d)
+    }()
 
     // 키 코드 (HID Usage)
     static let keyH: UInt8 = 0x0B

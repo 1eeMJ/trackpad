@@ -83,8 +83,75 @@ final class SurfaceView: UIView {
 
     // MARK: - 터치
 
+    // MARK: - 진짜 트랙패드 모드: 손가락 좌표를 그대로 보낸다
+
+    private var slots: [UITouch: Int] = [:]
+    private var rawStart: [UITouch: CGPoint] = [:]
+    private var rawMoved = false
+
+    private var rawMode: Bool { mouse?.touchpadMode == true }
+
+    private func sendRaw(_ t: UITouch, down: Bool) {
+        guard let slot = slots[t], bounds.width > 0, bounds.height > 0 else { return }
+        let p = t.location(in: self)
+        mouse?.setContact(slot: slot, x: Double(p.x / bounds.width),
+                          y: Double(p.y / bounds.height), down: down)
+    }
+
+    private func rawBegan(_ touches: Set<UITouch>) {
+        let fresh = slots.isEmpty
+        for t in touches {
+            let used = Set(slots.values)
+            guard let free = (0..<HID.maxContacts).first(where: { !used.contains($0) }) else { continue }
+            slots[t] = free
+            rawStart[t] = t.location(in: self)
+            sendRaw(t, down: true)
+        }
+        holdTimer?.cancel()
+        holdTimer = nil
+        if fresh && slots.count == 1 {
+            rawMoved = false
+            // 가만히 누르고 있으면 트랙패드를 꾹 누른 것처럼 버튼을 누른다.
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, self.slots.count == 1, !self.rawMoved, !self.dragging else { return }
+                self.dragging = true
+                self.mouse?.setButton(0x01, down: true)
+                self.haptic.impactOccurred()
+            }
+            holdTimer = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + holdDelay, execute: work)
+        } else {
+            rawMoved = true
+        }
+    }
+
+    private func rawMovedTouches(_ touches: Set<UITouch>) {
+        for t in touches {
+            if let s0 = rawStart[t] {
+                let p = t.location(in: self)
+                if hypot(p.x - s0.x, p.y - s0.y) > tapMaxTravel { rawMoved = true }
+            }
+            sendRaw(t, down: true)
+        }
+    }
+
+    private func rawEnded(_ touches: Set<UITouch>) {
+        for t in touches {
+            sendRaw(t, down: false)
+            slots[t] = nil
+            rawStart[t] = nil
+        }
+        holdTimer?.cancel()
+        holdTimer = nil
+        if slots.isEmpty && dragging {
+            dragging = false
+            mouse?.setButton(0x01, down: false)
+        }
+    }
+
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         IdleDimmer.shared.wake()
+        if rawMode { rawBegan(touches); return }
         let freshGesture = last.isEmpty
         if freshGesture {
             gestureStart = Date()
@@ -133,6 +200,7 @@ final class SurfaceView: UIView {
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if rawMode { rawMovedTouches(touches); return }
         let before = centroid()
         for t in touches where last[t] != nil { last[t] = t.location(in: self) }
         let after = centroid()
@@ -302,10 +370,12 @@ final class SurfaceView: UIView {
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if rawMode { rawEnded(touches); return }
         finish(touches, cancelled: false)
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if rawMode { rawEnded(touches); return }
         finish(touches, cancelled: true)
     }
 

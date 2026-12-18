@@ -9,6 +9,7 @@ struct ContentView: View {
     @AppStorage("showClickButtons") private var showClickButtons: Bool = false
     @AppStorage("dimWhenIdle") private var dimWhenIdle: Bool = true
     @AppStorage("globeRemapped") private var globeRemapped: Bool = false
+    @AppStorage("touchpadMode") private var touchpadMode: Bool = false
     @State private var showSettings = false
 
     var body: some View {
@@ -31,7 +32,9 @@ struct ContentView: View {
 
             TouchSurface(mouse: mouse)
                 .overlay(alignment: .bottom) {
-                    Text("탭 클릭 · 탭 후 다시 눌러 드래그 · 두 손가락 탭 우클릭·스크롤·확대\n세 손가락 ↕ 확대·축소 ↔ 뒤로·앞으로 · 네 손가락 ↑ 홈 ↔ 앱 전환")
+                    Text(touchpadMode
+                         ? "트랙패드 모드 · 아이패드 트랙패드 제스처를 그대로 쓰세요\n가만히 누르고 있으면 꾹 누른 것처럼 클릭"
+                         : "탭 클릭 · 탭 후 다시 눌러 드래그 · 두 손가락 탭 우클릭·스크롤·확대\n세 손가락 ↕ 확대·축소 ↔ 뒤로·앞으로 · 네 손가락 ↑ 홈 ↔ 앱 전환")
                         .font(.caption2)
                         .foregroundStyle(.white.opacity(0.35))
                         .multilineTextAlignment(.center)
@@ -58,6 +61,7 @@ struct ContentView: View {
         .onChange(of: scrollSpeed) { _ in applySettings() }
         .onChange(of: invertScroll) { _ in applySettings() }
         .onChange(of: keyboardEnabled) { on in mouse.setKeyboardEnabled(on) }
+        .onChange(of: touchpadMode) { on in mouse.setTouchpadMode(on) }
         .onChange(of: dimWhenIdle) { on in IdleDimmer.shared.enabled = on }
         .sheet(isPresented: $showSettings) {
             SettingsView(sensitivity: $sensitivity,
@@ -66,7 +70,8 @@ struct ContentView: View {
                          keyboardEnabled: $keyboardEnabled,
                          showClickButtons: $showClickButtons,
                          dimWhenIdle: $dimWhenIdle,
-                         globeRemapped: $globeRemapped)
+                         globeRemapped: $globeRemapped,
+                         touchpadMode: $touchpadMode)
                 .environmentObject(mouse)
         }
     }
@@ -108,11 +113,17 @@ struct SettingsView: View {
     @Binding var showClickButtons: Bool
     @Binding var dimWhenIdle: Bool
     @Binding var globeRemapped: Bool
+    @Binding var touchpadMode: Bool
     @AppStorage("host") private var host: String = "ipad"
 
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    Toggle("진짜 트랙패드 모드 (실험)", isOn: $touchpadMode)
+                } footer: {
+                    Text("마우스 대신 트랙패드 달린 키보드로 붙어서 손가락 위치를 그대로 보냅니다. 핀치, 세 손가락 홈, 앱 전환 같은 제스처를 아이패드가 직접 처리합니다. 켜고 끈 뒤에는 아이패드에서 기기를 지우고 다시 연결하세요. 아이패드 설정 > 일반 > 트랙패드에서 \"탭하여 클릭\"을 켜야 탭이 클릭이 됩니다. 아래 감도와 단축키 설정은 이 모드에서 쓰지 않습니다.")
+                }
                 Section("감도") {
                     VStack(alignment: .leading) {
                         Text("커서 속도 \(sensitivity, specifier: "%.1f")배")
