@@ -108,6 +108,7 @@ struct SettingsView: View {
     @Binding var showClickButtons: Bool
     @Binding var dimWhenIdle: Bool
     @Binding var globeRemapped: Bool
+    @AppStorage("host") private var host: String = "ipad"
 
     var body: some View {
         NavigationStack {
@@ -131,6 +132,17 @@ struct SettingsView: View {
                     Toggle("제스처 단축키 (확대, 홈, 앱 전환)", isOn: $keyboardEnabled)
                 } footer: {
                     Text("마우스에 키보드를 함께 붙여 단축키를 보냅니다. 켜고 끈 뒤에는 아이패드에서 이 기기를 지우고 다시 연결해야 합니다. 연결이 안 되면 꺼 보세요.")
+                }
+                Section {
+                    Picker("단축키 맞출 기기", selection: $host) {
+                        Text("아이패드").tag("ipad")
+                        Text("윈도우").tag("windows")
+                    }
+                    .pickerStyle(.segmented)
+                } header: {
+                    Text("단축키 맞출 기기")
+                } footer: {
+                    Text("커서·클릭·스크롤은 어느 쪽이든 그대로 됩니다. 제스처 단축키만 기기마다 달라서 고릅니다. 윈도우: 확대 Ctrl +/-, 뒤로·앞으로 Alt ←/→, 네 손가락 위 Win+D(바탕화면), 네 손가락 좌우 Alt+Tab.")
                 }
                 Section {
                     Toggle("아이패드에서 Control을 Globe로 바꿨어요", isOn: $globeRemapped)

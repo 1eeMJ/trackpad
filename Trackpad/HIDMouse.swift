@@ -543,4 +543,7 @@ enum HID {
     static let keyLeft: UInt8 = 0x50
     static let keyBracketLeft: UInt8 = 0x2F
     static let keyBracketRight: UInt8 = 0x30
+    static let keyD: UInt8 = 0x07
+    static let modAlt: UInt8 = 0x04
+    static let modGUI: UInt8 = 0x08   // 맥·아이패드의 Command, 윈도우의 Win 키
 }

@@ -6,6 +6,7 @@ import UIKit
 /// - 한 손가락으로 밀기: 커서 이동
 /// - 한 손가락 탭: 클릭
 /// - 탭 한 번 하고 바로 다시 눌러서 움직이기: 드래그 (그냥 두 번 탭하면 더블클릭)
+/// - 한 손가락으로 가만히 누르고 있기: 클릭한 채로 유지 (영상 길게 눌러 2배속 같은 것)
 /// - 두 손가락 탭: 오른쪽 클릭
 /// - 두 손가락으로 밀기: 위아래·좌우 스크롤
 /// - 두 손가락 벌리기/모으기: 확대/축소 (Command + / Command -)
@@ -13,6 +14,7 @@ import UIKit
 /// - 세 손가락 좌우: 뒤로/앞으로 (Command [ / Command ])
 /// - 네 손가락 위로: 홈 (Command H, Globe 설정 시 Globe H)
 /// - 네 손가락 좌우: 앱 전환 (Command Tab, Globe 설정 시 Globe ←/→)
+/// 윈도우 모드에서는 Ctrl +/-, Alt ←/→, Win D, Alt Tab 으로 바꿔 보낸다.
 struct TouchSurface: UIViewRepresentable {
     let mouse: HIDMouse
 
@@ -46,6 +48,8 @@ final class SurfaceView: UIView {
     private var twoStart: [UITouch: CGPoint] = [:]
     private var dragging = false
     private var lastTapEnd = Date.distantPast
+    private var holdTimer: DispatchWorkItem?
+    private let holdDelay: TimeInterval = 0.45
 
     private let tapMaxDuration: TimeInterval = 0.22
     private let tapMaxTravel: CGFloat = 10
@@ -97,6 +101,21 @@ final class SurfaceView: UIView {
            Date().timeIntervalSince(lastTapEnd) < doubleTapWindow {
             dragging = true
             mouse?.setButton(0x01, down: true)
+        }
+
+        // 한 손가락으로 가만히 누르고 있으면 버튼을 누른 채로 둔다.
+        holdTimer?.cancel()
+        holdTimer = nil
+        if freshGesture, last.count == 1, !dragging {
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, self.last.count == 1, self.maxFingers == 1,
+                      !self.dragging, self.travel < self.tapMaxTravel else { return }
+                self.dragging = true
+                self.mouse?.setButton(0x01, down: true)
+                self.haptic.impactOccurred()
+            }
+            holdTimer = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + holdDelay, execute: work)
         }
 
         if last.count == 2 {
@@ -176,7 +195,7 @@ final class SurfaceView: UIView {
             if steps != pinchLastStep {
                 let zoomIn = steps > pinchLastStep
                 pinchLastStep = steps
-                mouse?.pressKey(zoomIn ? HID.keyEqual : HID.keyMinus, mod: HID.modCommand)
+                sendZoom(zoomIn)
                 haptic.impactOccurred()
             }
         default:
@@ -186,6 +205,46 @@ final class SurfaceView: UIView {
 
     private var globeRemapped: Bool {
         UserDefaults.standard.bool(forKey: "globeRemapped")
+    }
+
+    /// 설정에서 연결 대상을 윈도우로 골랐는지
+    private var windowsHost: Bool {
+        UserDefaults.standard.string(forKey: "host") == "windows"
+    }
+
+    private func sendZoom(_ zoomIn: Bool) {
+        let mod = windowsHost ? HID.modControl : HID.modCommand
+        mouse?.pressKey(zoomIn ? HID.keyEqual : HID.keyMinus, mod: mod)
+    }
+
+    /// back이 true면 뒤로, false면 앞으로
+    private func sendBackForward(back: Bool) {
+        if windowsHost {
+            mouse?.pressKey(back ? HID.keyLeft : HID.keyRight, mod: HID.modAlt)
+        } else {
+            mouse?.pressKey(back ? HID.keyBracketLeft : HID.keyBracketRight, mod: HID.modCommand)
+        }
+    }
+
+    private func sendHome() {
+        if windowsHost {
+            mouse?.pressKey(HID.keyD, mod: HID.modGUI)            // Win+D 바탕화면
+        } else if globeRemapped {
+            mouse?.pressKey(HID.keyH, mod: HID.modControl)        // Globe+H
+        } else {
+            mouse?.pressKey(HID.keyH, mod: HID.modCommand)        // Command+H
+        }
+    }
+
+    /// next가 true면 다음 앱, false면 이전 앱
+    private func sendAppSwitch(next: Bool) {
+        if windowsHost {
+            mouse?.pressKey(HID.keyTab, mod: HID.modAlt)          // Alt+Tab 직전 창
+        } else if globeRemapped {
+            mouse?.pressKey(next ? HID.keyRight : HID.keyLeft, mod: HID.modControl)
+        } else {
+            mouse?.pressKey(HID.keyTab, mod: HID.modCommand)      // Command+Tab 직전 앱
+        }
     }
 
     private func handleThreeFingers(dx: CGFloat, dy: CGFloat) {
@@ -211,14 +270,13 @@ final class SurfaceView: UIView {
             if steps != zoomLastStep {
                 let zoomIn = steps > zoomLastStep
                 zoomLastStep = steps
-                mouse?.pressKey(zoomIn ? HID.keyEqual : HID.keyMinus, mod: HID.modCommand)
+                sendZoom(zoomIn)
                 haptic.impactOccurred()
             }
         case .threeNav:
             if abs(threeTotal.x) > threeFingerDistance {
                 // 오른쪽으로 밀면 뒤로, 왼쪽으로 밀면 앞으로 (페이지를 넘기는 느낌)
-                mouse?.pressKey(threeTotal.x > 0 ? HID.keyBracketLeft : HID.keyBracketRight,
-                                mod: HID.modCommand)
+                sendBackForward(back: threeTotal.x > 0)
                 haptic.impactOccurred()
                 mode = .done
             }
@@ -233,19 +291,11 @@ final class SurfaceView: UIView {
         threeTotal.x += dx
         threeTotal.y += dy
         if -threeTotal.y > threeFingerDistance && -threeTotal.y > abs(threeTotal.x) {
-            if globeRemapped {
-                mouse?.pressKey(HID.keyH, mod: HID.modControl)    // Globe+H
-            } else {
-                mouse?.pressKey(HID.keyH, mod: HID.modCommand)    // Command+H
-            }
+            sendHome()
             haptic.impactOccurred()
             mode = .done
         } else if abs(threeTotal.x) > threeFingerDistance && abs(threeTotal.x) > abs(threeTotal.y) {
-            if globeRemapped {
-                mouse?.pressKey(threeTotal.x < 0 ? HID.keyRight : HID.keyLeft, mod: HID.modControl)
-            } else {
-                mouse?.pressKey(HID.keyTab, mod: HID.modCommand)  // 직전 앱
-            }
+            sendAppSwitch(next: threeTotal.x < 0)
             haptic.impactOccurred()
             mode = .done
         }
@@ -261,6 +311,8 @@ final class SurfaceView: UIView {
 
     private func finish(_ touches: Set<UITouch>, cancelled: Bool) {
         for t in touches { last[t] = nil }
+        holdTimer?.cancel()
+        holdTimer = nil
         guard last.isEmpty else { return }
 
         if dragging {
