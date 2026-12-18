@@ -6,6 +6,8 @@ struct ContentView: View {
     @AppStorage("scrollSpeed") private var scrollSpeed: Double = 1.0
     @AppStorage("invertScroll") private var invertScroll: Bool = false
     @AppStorage("keyboardEnabled") private var keyboardEnabled: Bool = true
+    @AppStorage("showClickButtons") private var showClickButtons: Bool = false
+    @AppStorage("dimWhenIdle") private var dimWhenIdle: Bool = true
     @State private var showSettings = false
 
     var body: some View {
@@ -36,15 +38,17 @@ struct ContentView: View {
                         .allowsHitTesting(false)
                 }
 
-            HStack(spacing: 10) {
-                Button { mouse.click(0x01) } label: {
-                    Text("클릭").frame(maxWidth: .infinity, minHeight: 48)
+            if showClickButtons {
+                HStack(spacing: 10) {
+                    Button { mouse.click(0x01) } label: {
+                        Text("클릭").frame(maxWidth: .infinity, minHeight: 48)
+                    }
+                    Button { mouse.click(0x02) } label: {
+                        Text("우클릭").frame(maxWidth: .infinity, minHeight: 48)
+                    }
                 }
-                Button { mouse.click(0x02) } label: {
-                    Text("우클릭").frame(maxWidth: .infinity, minHeight: 48)
-                }
+                .buttonStyle(.bordered)
             }
-            .buttonStyle(.bordered)
         }
         .padding()
         .preferredColorScheme(.dark)
@@ -53,11 +57,14 @@ struct ContentView: View {
         .onChange(of: scrollSpeed) { _ in applySettings() }
         .onChange(of: invertScroll) { _ in applySettings() }
         .onChange(of: keyboardEnabled) { on in mouse.setKeyboardEnabled(on) }
+        .onChange(of: dimWhenIdle) { on in IdleDimmer.shared.enabled = on }
         .sheet(isPresented: $showSettings) {
             SettingsView(sensitivity: $sensitivity,
                          scrollSpeed: $scrollSpeed,
                          invertScroll: $invertScroll,
-                         keyboardEnabled: $keyboardEnabled)
+                         keyboardEnabled: $keyboardEnabled,
+                         showClickButtons: $showClickButtons,
+                         dimWhenIdle: $dimWhenIdle)
                 .environmentObject(mouse)
         }
     }
@@ -96,6 +103,8 @@ struct SettingsView: View {
     @Binding var scrollSpeed: Double
     @Binding var invertScroll: Bool
     @Binding var keyboardEnabled: Bool
+    @Binding var showClickButtons: Bool
+    @Binding var dimWhenIdle: Bool
 
     var body: some View {
         NavigationStack {
@@ -110,6 +119,10 @@ struct SettingsView: View {
                         Slider(value: $scrollSpeed, in: 0.3...3.0, step: 0.1)
                     }
                     Toggle("스크롤 방향 반대로", isOn: $invertScroll)
+                }
+                Section("화면") {
+                    Toggle("클릭·우클릭 버튼 보이기", isOn: $showClickButtons)
+                    Toggle("20초 동안 안 쓰면 화면 어둡게", isOn: $dimWhenIdle)
                 }
                 Section {
                     Toggle("제스처 단축키 (확대, 홈, 앱 전환)", isOn: $keyboardEnabled)

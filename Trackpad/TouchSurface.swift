@@ -74,6 +74,7 @@ final class SurfaceView: UIView {
     // MARK: - 터치
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        IdleDimmer.shared.wake()
         let freshGesture = last.isEmpty
         if freshGesture {
             gestureStart = Date()
