@@ -22,6 +22,17 @@ struct ContentView: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                 Spacer()
+                if touchpadMode && mouse.hosts.count > 1 {
+                    Button {
+                        mouse.switchHost()
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    } label: {
+                        Label(mouse.activeHost?.name ?? "", systemImage: "arrow.left.arrow.right")
+                            .font(.subheadline.bold())
+                    }
+                    .buttonStyle(.bordered)
+                    .padding(.trailing, 8)
+                }
                 if touchpadMode {
                     Button {
                         mouse.pressConsumer(HID.consumerKeyboardToggle)

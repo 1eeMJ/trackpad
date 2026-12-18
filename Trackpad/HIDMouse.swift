@@ -27,6 +27,44 @@ final class HIDMouse: NSObject, ObservableObject {
     @Published private(set) var state: State = .idle
     @Published private(set) var log: [String] = []
 
+    /// 트랙패드 모드에서 동시에 붙어 있는 기기들. 둘 이상이면 하나만 골라서 보낸다.
+    struct Host: Identifiable {
+        let id: UUID
+        let central: CBCentral
+        var isWindows: Bool
+        var name: String { isWindows ? "PC" : "아이패드" }
+    }
+    @Published private(set) var hosts: [Host] = []
+    @Published private(set) var activeHostID: UUID?
+
+    var activeHost: Host? {
+        hosts.first { $0.id == activeHostID } ?? hosts.first
+    }
+
+    /// 다음 기기로 넘긴다. 넘기기 전 기기에는 손가락을 다 뗀 보고서를 보내 둔다.
+    func switchHost() {
+        guard hosts.count > 1, let cur = activeHost,
+              let i = hosts.firstIndex(where: { $0.id == cur.id }) else { return }
+        if let tp = tpChar {
+            send(Data(repeating: 0, count: HID.touchpadReportLength + (unifiedPad ? 1 : 0)), on: tp, to: [cur.central])
+        }
+        let next = hosts[(i + 1) % hosts.count]
+        activeHostID = next.id
+        note("\(next.name)(으)로 전환")
+    }
+
+    private func markWindows(_ central: CBCentral) {
+        guard let i = hosts.firstIndex(where: { $0.id == central.identifier }), !hosts[i].isWindows else { return }
+        hosts[i].isWindows = true
+        note("이 기기는 윈도우로 확인됨")
+    }
+
+    /// 지금 보낼 대상. 기기가 하나뿐이면 nil(전부).
+    private var targets: [CBCentral]? {
+        guard hosts.count > 1, let h = activeHost else { return nil }
+        return [h.central]
+    }
+
     // MARK: 설정값 (ContentView에서 바꿈)
     var sensitivity: Double = 1.6
     var scrollSpeed: Double = 1.0
@@ -74,7 +112,7 @@ final class HIDMouse: NSObject, ObservableObject {
     private var bootSubscribed = false
     private var protocolMode: UInt8 = 1   // 1 = Report, 0 = Boot
     private var canSend = true
-    private var queued: [(Data, CBMutableCharacteristic)] = []
+    private var queued: [(Data, CBMutableCharacteristic, [CBCentral]?)] = []
 
     private var link: CADisplayLink?
     private var accX: Double = 0
@@ -199,6 +237,8 @@ final class HIDMouse: NSObject, ObservableObject {
         kbSubscribed = false
         tpSubscribed = false
         queued.removeAll()
+        hosts.removeAll()
+        activeHostID = nil
         canSend = true
         state = .idle
         pendingServices = buildServices()
@@ -299,7 +339,7 @@ final class HIDMouse: NSObject, ObservableObject {
             keyDirty = false
             if kbSubscribed, let kb = kbChar {
                 let osk: UInt8 = consumer == HID.consumerKeyboardToggle ? 1 : 0
-                send(Data([keyMod, 0, keyCode, 0, 0, 0, 0, 0, osk]), on: kb)
+                send(Data([keyMod, 0, keyCode, 0, 0, 0, 0, 0, osk]), on: kb, to: targets)
             }
         }
         let anyContact = contacts.contains { $0 != nil }
@@ -307,6 +347,33 @@ final class HIDMouse: NSObject, ObservableObject {
         guard tpDirty || anyContact else { return }
         tpDirty = false
 
+        let flipSetting = UserDefaults.standard.bool(forKey: "padFlipY")
+        if tpSubscribed, surfaceOn || buttons != 0, let tp = tpChar {
+            if let t = targets, let h = activeHost {
+                send(encodeTouchpad(flip: flipSetting && !h.isWindows), on: tp, to: t)
+            } else if hosts.count == 1, let h = hosts.first {
+                send(encodeTouchpad(flip: flipSetting && !h.isWindows), on: tp, to: nil)
+            } else {
+                send(encodeTouchpad(flip: flipSetting), on: tp, to: nil)
+            }
+        }
+
+        // 뗀 손가락 정리
+        for i in 0..<HID.maxContacts {
+            guard let c = contacts[i] else { continue }
+            if !c.down {
+                contacts[i] = nil
+            } else {
+                contacts[i]?.reported = true
+                if c.liftAfterSend { contacts[i]?.down = false }
+            }
+        }
+        // 마지막 손가락을 뗀 뒤 빈 보고서를 한 번 더 보내서 정리한다.
+        if !contacts.contains(where: { $0 != nil }) && anyContact { tpDirty = true }
+    }
+
+    /// 지금 손가락 상태를 보고서 바이트로. flip이면 위아래를 뒤집는다.
+    private func encodeTouchpad(flip: Bool) -> Data {
         let scan = UInt16(truncatingIfNeeded: Int(CACurrentMediaTime() * 10_000))
         var d = Data([UInt8(scan & 0xFF), UInt8(scan >> 8), buttons & 0x03])
         // 겸용 형식은 윈도우가 앞에서부터 contact count개만 읽으므로 닿은 손가락을 앞으로 모은다.
@@ -319,42 +386,32 @@ final class HIDMouse: NSObject, ObservableObject {
                 d.append(contentsOf: [0, 0, 0, 0])
                 continue
             }
+            let y = flip ? UInt16(HID.touchpadMaxY) - c.y : c.y
             let tip: UInt8 = c.down ? 1 : 0
             let flags = tip | (1 << 1) | (UInt8(i) << 2)   // tip, confidence, 손가락 번호
             d.append(flags)
             d.append(UInt8(c.x & 0xFF))
-            d.append(UInt8((c.x >> 8) & 0x0F) | UInt8((c.y & 0x0F) << 4))
-            d.append(UInt8((c.y >> 4) & 0xFF))
-            if !c.down {
-                contacts[i] = nil
-            } else {
-                contacts[i]?.reported = true
-                if c.liftAfterSend { contacts[i]?.down = false }
-            }
+            d.append(UInt8((c.x >> 8) & 0x0F) | UInt8((y & 0x0F) << 4))
+            d.append(UInt8((y >> 4) & 0xFF))
         }
         if unifiedPad { d.append(count) }
-        // 마지막 손가락을 뗀 뒤 빈 보고서를 한 번 더 보내서 정리한다.
-        if !contacts.contains(where: { $0 != nil }) && anyContact { tpDirty = true }
-
-        if tpSubscribed, surfaceOn || buttons != 0, let tp = tpChar {
-            send(d, on: tp)
-        }
+        return d
     }
 
-    private func send(_ data: Data, on ch: CBMutableCharacteristic) {
+    private func send(_ data: Data, on ch: CBMutableCharacteristic, to centrals: [CBCentral]? = nil) {
         guard let manager = manager, manager.state == .poweredOn else { return }
-        guard canSend else { enqueue(data, ch); return }
-        canSend = manager.updateValue(data, for: ch, onSubscribedCentrals: nil)
-        if !canSend { enqueue(data, ch) }
+        guard canSend else { enqueue(data, ch, centrals); return }
+        canSend = manager.updateValue(data, for: ch, onSubscribedCentrals: centrals)
+        if !canSend { enqueue(data, ch, centrals) }
     }
 
     /// 보내지 못한 보고서를 쌓는다. 같은 특성의 마지막 값만 남기되,
     /// 키 입력은 순서가 중요해서 몇 개까지는 그대로 둔다.
-    private func enqueue(_ data: Data, _ ch: CBMutableCharacteristic) {
+    private func enqueue(_ data: Data, _ ch: CBMutableCharacteristic, _ centrals: [CBCentral]?) {
         if ch !== kbChar, let i = queued.lastIndex(where: { $0.1 === ch }), i == queued.count - 1 {
-            queued[i] = (data, ch)
+            queued[i] = (data, ch, centrals)
         } else {
-            queued.append((data, ch))
+            queued.append((data, ch, centrals))
             if queued.count > 16 { queued.removeFirst(queued.count - 16) }
         }
     }
@@ -540,6 +597,9 @@ extension HIDMouse: CBPeripheralManagerDelegate {
     }
 
     func peripheralManager(_ peripheral: CBPeripheralManager, didReceiveRead request: CBATTRequest) {
+        if request.characteristic === hqaChar || request.characteristic === inputModeChar {
+            markWindows(request.central)
+        }
         note("읽기 요청 \(HID.short(request.characteristic.uuid)) offset \(request.offset)")
         guard let full = readValue(request.characteristic) else {
             peripheral.respond(to: request, withResult: .attributeNotFound)
@@ -557,6 +617,7 @@ extension HIDMouse: CBPeripheralManagerDelegate {
 
     func peripheralManager(_ peripheral: CBPeripheralManager, didReceiveWrite requests: [CBATTRequest]) {
         for r in requests where r.characteristic === inputModeChar {
+            markWindows(r.central)
             if let v = r.value?.first {
                 inputMode = v
                 note("윈도우 입력 모드 \(v) (3이면 정밀 터치패드)")
@@ -584,7 +645,13 @@ extension HIDMouse: CBPeripheralManagerDelegate {
         if characteristic === reportChar { reportSubscribed = true }
         if characteristic === bootChar { bootSubscribed = true }
         if characteristic === kbChar { kbSubscribed = true }
-        if characteristic === tpChar { tpSubscribed = true }
+        if characteristic === tpChar {
+            tpSubscribed = true
+            if !hosts.contains(where: { $0.id == central.identifier }) {
+                hosts.append(Host(id: central.identifier, central: central, isWindows: false))
+                if activeHostID == nil { activeHostID = central.identifier }
+            }
+        }
         state = .connected
         let which = characteristic === tpChar ? "트랙패드" : characteristic === kbChar ? "키보드" : HID.short(characteristic.uuid)
         note("연결됨 (\(which) 구독, 한 번에 \(central.maximumUpdateValueLength)바이트)")
@@ -595,7 +662,11 @@ extension HIDMouse: CBPeripheralManagerDelegate {
         if characteristic === reportChar { reportSubscribed = false }
         if characteristic === bootChar { bootSubscribed = false }
         if characteristic === kbChar { kbSubscribed = false }
-        if characteristic === tpChar { tpSubscribed = false }
+        if characteristic === tpChar {
+            hosts.removeAll { $0.id == central.identifier }
+            if activeHostID == central.identifier { activeHostID = hosts.first?.id }
+            tpSubscribed = !hosts.isEmpty
+        }
         if !reportSubscribed && !bootSubscribed && !kbSubscribed && !tpSubscribed {
             state = .advertising
             note("연결 끊김")
@@ -606,7 +677,7 @@ extension HIDMouse: CBPeripheralManagerDelegate {
         canSend = true
         while canSend, !queued.isEmpty {
             let q = queued.removeFirst()
-            send(q.0, on: q.1)
+            send(q.0, on: q.1, to: q.2)
         }
     }
 }
