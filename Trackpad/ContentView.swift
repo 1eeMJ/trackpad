@@ -127,6 +127,7 @@ struct SettingsView: View {
     @AppStorage("padGainX") private var padGainX: Double = 2.5
     @AppStorage("padGainY") private var padGainY: Double = 0.8
     @AppStorage("padFlipY") private var padFlipY: Bool = false
+    @AppStorage("padFormat") private var padFormat: String = "apple"
     @AppStorage("host") private var host: String = "ipad"
 
     var body: some View {
@@ -139,6 +140,11 @@ struct SettingsView: View {
                 }
                 if touchpadMode {
                     Section {
+                        Picker("패드 형식", selection: $padFormat) {
+                            Text("아이패드 전용").tag("apple")
+                            Text("윈도우 겸용 (실험)").tag("unified")
+                        }
+                        .onChange(of: padFormat) { _ in mouse.padFormatChanged() }
                         Toggle("위아래 뒤집기", isOn: $padFlipY)
                         VStack(alignment: .leading) {
                             Text("가로 움직임 \(padGainX, specifier: "%.1f")배")
@@ -151,7 +157,7 @@ struct SettingsView: View {
                     } header: {
                         Text("트랙패드 모드 감도")
                     } footer: {
-                        Text("다시 연결하지 않아도 바로 적용됩니다. 두 손가락 스크롤 방향만 반대라면 이 스위치 말고 아이패드 설정 > 일반 > 트랙패드 > 자연스러운 스크롤을 바꾸세요. 전체 속도는 아이패드 설정 > 일반 > 트랙패드 > 이동 속도에서도 바꿀 수 있어요.")
+                        Text("패드 형식을 바꾸면 연결한 기기에서 이 아이폰을 지우고 다시 연결해야 합니다. 윈도우 겸용은 윈도우 정밀 터치패드 항목을 더한 형식이라, 잘 되면 아이패드와 PC를 한 형식으로 같이 쓸 수 있습니다. 감도는 다시 연결하지 않아도 바로 적용됩니다. 두 손가락 스크롤 방향만 반대라면 이 스위치 말고 아이패드 설정 > 일반 > 트랙패드 > 자연스러운 스크롤을 바꾸세요. 전체 속도는 아이패드 설정 > 일반 > 트랙패드 > 이동 속도에서도 바꿀 수 있어요.")
                     }
                 }
                 Section("감도") {

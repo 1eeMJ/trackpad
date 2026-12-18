@@ -48,6 +48,14 @@ final class HIDMouse: NSObject, ObservableObject {
     private var tpChar: CBMutableCharacteristic?
     private var tpFeatureChar: CBMutableCharacteristic?
     private var kbSubscribed = false
+    // 윈도우 겸용(정밀 터치패드) 기능 보고서
+    private var maxCountChar: CBMutableCharacteristic?
+    private var hqaChar: CBMutableCharacteristic?
+    private var inputModeChar: CBMutableCharacteristic?
+    private var switchChar: CBMutableCharacteristic?
+    private var inputMode: UInt8 = 0
+    /// 윈도우 정밀 터치패드 항목까지 넣은 겸용 설명서를 쓰는지 (설정 "padFormat")
+    private var unifiedPad: Bool { UserDefaults.standard.string(forKey: "padFormat") == "unified" }
     private var tpSubscribed = false
     private var surfaceOn = true
     private var contacts: [Contact?] = Array(repeating: nil, count: HID.maxContacts)
@@ -175,6 +183,13 @@ final class HIDMouse: NSObject, ObservableObject {
         rebuild()
     }
 
+    /// 패드 형식(아이패드 전용 / 윈도우 겸용)을 바꾼 뒤 부른다.
+    func padFormatChanged() {
+        guard touchpadMode else { return }
+        note("패드 형식 바뀜. 연결한 기기에서 이 아이폰을 지우고 다시 연결하세요")
+        rebuild()
+    }
+
     private func rebuild() {
         guard let manager = manager, manager.state == .poweredOn else { return }
         manager.stopAdvertising()
@@ -294,7 +309,12 @@ final class HIDMouse: NSObject, ObservableObject {
 
         let scan = UInt16(truncatingIfNeeded: Int(CACurrentMediaTime() * 10_000))
         var d = Data([UInt8(scan & 0xFF), UInt8(scan >> 8), buttons & 0x03])
-        for i in 0..<HID.maxContacts {
+        // 겸용 형식은 윈도우가 앞에서부터 contact count개만 읽으므로 닿은 손가락을 앞으로 모은다.
+        let order: [Int] = unifiedPad
+            ? (0..<HID.maxContacts).filter { contacts[$0] != nil } + (0..<HID.maxContacts).filter { contacts[$0] == nil }
+            : Array(0..<HID.maxContacts)
+        let count = UInt8(contacts.filter { $0 != nil }.count)
+        for i in order {
             guard let c = contacts[i] else {
                 d.append(contentsOf: [0, 0, 0, 0])
                 continue
@@ -312,6 +332,7 @@ final class HIDMouse: NSObject, ObservableObject {
                 if c.liftAfterSend { contacts[i]?.down = false }
             }
         }
+        if unifiedPad { d.append(count) }
         // 마지막 손가락을 뗀 뒤 빈 보고서를 한 번 더 보내서 정리한다.
         if !contacts.contains(where: { $0 != nil }) && anyContact { tpDirty = true }
 
@@ -372,6 +393,19 @@ final class HIDMouse: NSObject, ObservableObject {
             reportChar = nil
             bootChar = nil
             hid.characteristics = [info, control, map, mode, kb, tp, feat]
+            if unifiedPad {
+                func feature(_ id: UInt8) -> CBMutableCharacteristic {
+                    let c = makeChar(HID.report, [.read, .write], encRW)
+                    c.descriptors = [CBMutableDescriptor(type: HID.reportReference, value: Data([id, 0x03]))]
+                    return c
+                }
+                let maxC = feature(HID.ridMaxCount), hqa = feature(HID.ridHQA)
+                let im = feature(HID.ridInputMode), sw = feature(HID.ridSwitch)
+                maxCountChar = maxC; hqaChar = hqa; inputModeChar = im; switchChar = sw
+                hid.characteristics = [info, control, map, mode, kb, tp, feat, maxC, hqa, im, sw]
+            } else {
+                maxCountChar = nil; hqaChar = nil; inputModeChar = nil; switchChar = nil
+            }
         } else {
             let report = makeChar(HID.report, [.read, .notify], encRead)
             report.descriptors = [CBMutableDescriptor(type: HID.reportReference,
@@ -421,9 +455,15 @@ final class HIDMouse: NSObject, ObservableObject {
     private func readValue(_ ch: CBCharacteristic) -> Data? {
         if touchpadMode {
             if ch === kbChar { return Data(repeating: 0, count: 9) }
-            if ch === tpChar { return Data(repeating: 0, count: HID.touchpadReportLength) }
+            if ch === tpChar { return Data(repeating: 0, count: HID.touchpadReportLength + (unifiedPad ? 1 : 0)) }
             if ch === tpFeatureChar { return HID.touchpadFeature(surfaceOn: surfaceOn) }
-            if HID.short(ch.uuid) == "2A4B" { return HID.keyboardReportMapWithID + HID.touchpadReportMap }
+            if ch === maxCountChar { return Data([UInt8(HID.maxContacts) | (0 << 4)]) }  // 패드 종류 0 = 누르는 클릭패드
+            if ch === hqaChar { return HID.ptpCertificationBlob }
+            if ch === inputModeChar { return Data([inputMode]) }
+            if ch === switchChar { return Data([0x03]) }
+            if HID.short(ch.uuid) == "2A4B" {
+                return HID.keyboardReportMapWithID + (unifiedPad ? HID.unifiedTouchpadReportMap : HID.touchpadReportMap)
+            }
         }
         switch HID.short(ch.uuid) {
         case "2A4A": return HID.hidInformationValue
@@ -516,6 +556,12 @@ extension HIDMouse: CBPeripheralManagerDelegate {
     }
 
     func peripheralManager(_ peripheral: CBPeripheralManager, didReceiveWrite requests: [CBATTRequest]) {
+        for r in requests where r.characteristic === inputModeChar {
+            if let v = r.value?.first {
+                inputMode = v
+                note("윈도우 입력 모드 \(v) (3이면 정밀 터치패드)")
+            }
+        }
         for r in requests where r.characteristic === tpFeatureChar {
             if let v = r.value?.first {
                 surfaceOn = (v & 0x01) != 0
@@ -704,6 +750,102 @@ enum HID {
     static let touchpadMaxY = 2000
     /// 스캔 시간 2 + 버튼 1 + 손가락당 4
     static let touchpadReportLength = 3 + maxContacts * 4
+
+    // 윈도우 겸용 형식의 Report ID
+    static let ridMaxCount: UInt8 = 4
+    static let ridHQA: UInt8 = 5
+    static let ridInputMode: UInt8 = 6
+    static let ridSwitch: UInt8 = 7
+
+    /// 마이크로소프트가 인증 전 장치용으로 공개한 기본 인증 데이터(256바이트).
+    /// 윈도우 10 이상은 값이 서명되지 않아도 이 보고서가 있기만 하면 된다.
+    static let ptpCertificationBlob = Data([
+        0xfc, 0x28, 0xfe, 0x84, 0x40, 0xcb, 0x9a, 0x87, 0x0d, 0xbe, 0x57, 0x3c, 0xb6, 0x70, 0x09, 0x88, 0x07,
+        0x97, 0x2d, 0x2b, 0xe3, 0x38, 0x34, 0xb6, 0x6c, 0xed, 0xb0, 0xf7, 0xe5, 0x9c, 0xf6, 0xc2, 0x2e, 0x84,
+        0x1b, 0xe8, 0xb4, 0x51, 0x78, 0x43, 0x1f, 0x28, 0x4b, 0x7c, 0x2d, 0x53, 0xaf, 0xfc, 0x47, 0x70, 0x1b,
+        0x59, 0x6f, 0x74, 0x43, 0xc4, 0xf3, 0x47, 0x18, 0x53, 0x1a, 0xa2, 0xa1, 0x71, 0xc7, 0x95, 0x0e, 0x31,
+        0x55, 0x21, 0xd3, 0xb5, 0x1e, 0xe9, 0x0c, 0xba, 0xec, 0xb8, 0x89, 0x19, 0x3e, 0xb3, 0xaf, 0x75, 0x81,
+        0x9d, 0x53, 0xb9, 0x41, 0x57, 0xf4, 0x6d, 0x39, 0x25, 0x29, 0x7c, 0x87, 0xd9, 0xb4, 0x98, 0x45, 0x7d,
+        0xa7, 0x26, 0x9c, 0x65, 0x3b, 0x85, 0x68, 0x89, 0xd7, 0x3b, 0xbd, 0xff, 0x14, 0x67, 0xf2, 0x2b, 0xf0,
+        0x2a, 0x41, 0x54, 0xf0, 0xfd, 0x2c, 0x66, 0x7c, 0xf8, 0xc0, 0x8f, 0x33, 0x13, 0x03, 0xf1, 0xd3, 0xc1, 0x0b,
+        0x89, 0xd9, 0x1b, 0x62, 0xcd, 0x51, 0xb7, 0x80, 0xb8, 0xaf, 0x3a, 0x10, 0xc1, 0x8a, 0x5b, 0xe8, 0x8a,
+        0x56, 0xf0, 0x8c, 0xaa, 0xfa, 0x35, 0xe9, 0x42, 0xc4, 0xd8, 0x55, 0xc3, 0x38, 0xcc, 0x2b, 0x53, 0x5c,
+        0x69, 0x52, 0xd5, 0xc8, 0x73, 0x02, 0x38, 0x7c, 0x73, 0xb6, 0x41, 0xe7, 0xff, 0x05, 0xd8, 0x2b, 0x79,
+        0x9a, 0xe2, 0x34, 0x60, 0x8f, 0xa3, 0x32, 0x1f, 0x09, 0x78, 0x62, 0xbc, 0x80, 0xe3, 0x0f, 0xbd, 0x65,
+        0x20, 0x08, 0x13, 0xc1, 0xe2, 0xee, 0x53, 0x2d, 0x86, 0x7e, 0xa7, 0x5a, 0xc5, 0xd3, 0x7d, 0x98, 0xbe,
+        0x31, 0x48, 0x1f, 0xfb, 0xda, 0xaf, 0xa2, 0xa8, 0x6a, 0x89, 0xd6, 0xbf, 0xf2, 0xd3, 0x32, 0x2a, 0x9a,
+        0xe4, 0xcf, 0x17, 0xb7, 0xb8, 0xf4, 0xe1, 0x33, 0x08, 0x24, 0x8b, 0xc4, 0x43, 0xa5, 0xe5, 0x24, 0xc2
+    ])
+
+    /// 아이패드용 터치패드 설명서에 윈도우 정밀 터치패드가 요구하는 항목을 더한 겸용 설명서.
+    /// - 입력 보고서 끝에 Contact Count(1바이트)
+    /// - 손가락 번호를 Contact Identifier(0x51)로
+    /// - 기능 보고서: 최대 손가락 수·패드 종류(4), 인증 데이터(5)
+    /// - 설정 컬렉션: 입력 모드(6), 표면·버튼 스위치(7)
+    static let unifiedTouchpadReportMap: Data = {
+        var d = [UInt8](touchpadReportMap)
+        // 손가락 번호 usage를 Transducer Index(0x38)에서 Contact Identifier(0x51)로 바꾼다.
+        var i = 0
+        while i + 1 < d.count {
+            if d[i] == 0x09 && d[i + 1] == 0x38 { d[i + 1] = 0x51 }
+            i += 1
+        }
+        d.removeLast()   // Touch Pad 컬렉션의 End Collection을 잠시 뺀다
+        d += [
+            0x05, 0x0D,                   //   Usage Page (Digitizer)
+            0x15, 0x00,                   //   Logical Minimum (0)
+            0x25, 0x7F,                   //   Logical Maximum (127)
+            0x45, 0x00,                   //   Physical Maximum (0)
+            0x55, 0x00,                   //   Unit Exponent (0)
+            0x65, 0x00,                   //   Unit (None)
+            0x09, 0x54,                   //   Usage (Contact Count)
+            0x75, 0x08,                   //   Report Size (8)
+            0x95, 0x01,                   //   Report Count (1)
+            0x81, 0x02,                   //   Input (Data, Var, Abs)
+            0x85, ridMaxCount,            //   Report ID (4)
+            0x09, 0x55,                   //   Usage (Contact Count Maximum)
+            0x09, 0x59,                   //   Usage (Pad Type)
+            0x75, 0x04,                   //   Report Size (4)
+            0x95, 0x02,                   //   Report Count (2)
+            0x25, 0x0F,                   //   Logical Maximum (15)
+            0xB1, 0x02,                   //   Feature (Data, Var, Abs)
+            0x06, 0x00, 0xFF,             //   Usage Page (Vendor Defined)
+            0x85, ridHQA,                 //   Report ID (5)
+            0x09, 0xC5,                   //   Usage (0xC5) 인증 상태
+            0x26, 0xFF, 0x00,             //   Logical Maximum (255)
+            0x75, 0x08,                   //   Report Size (8)
+            0x96, 0x00, 0x01,             //   Report Count (256)
+            0xB1, 0x02,                   //   Feature (Data, Var, Abs)
+            0xC0,                         // End Collection
+            0x05, 0x0D,                   // Usage Page (Digitizer)
+            0x09, 0x0E,                   // Usage (Configuration)
+            0xA1, 0x01,                   // Collection (Application)
+            0x85, ridInputMode,           //   Report ID (6)
+            0x09, 0x22,                   //   Usage (Finger)
+            0xA1, 0x02,                   //   Collection (Logical)
+            0x09, 0x52,                   //     Usage (Input Mode)
+            0x15, 0x00,                   //     Logical Minimum (0)
+            0x25, 0x0A,                   //     Logical Maximum (10)
+            0x75, 0x08,                   //     Report Size (8)
+            0x95, 0x01,                   //     Report Count (1)
+            0xB1, 0x02,                   //     Feature (Data, Var, Abs)
+            0xC0,                         //   End Collection
+            0x09, 0x22,                   //   Usage (Finger)
+            0xA1, 0x00,                   //   Collection (Physical)
+            0x85, ridSwitch,              //     Report ID (7)
+            0x09, 0x57,                   //     Usage (Surface Switch)
+            0x09, 0x58,                   //     Usage (Button Switch)
+            0x75, 0x01,                   //     Report Size (1)
+            0x95, 0x02,                   //     Report Count (2)
+            0x25, 0x01,                   //     Logical Maximum (1)
+            0xB1, 0x02,                   //     Feature (Data, Var, Abs)
+            0x95, 0x06,                   //     Report Count (6)
+            0xB1, 0x03,                   //     Feature (Const)
+            0xC0,                         //   End Collection
+            0xC0                          // End Collection
+        ]
+        return Data(d)
+    }()
 
     /// 화면 키보드 켜고 끄기 (AL Keyboard Layout, 애플 가이드 표 14-3)
     static let consumerKeyboardToggle: UInt16 = 0x01AE
