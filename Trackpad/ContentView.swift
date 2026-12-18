@@ -8,6 +8,7 @@ struct ContentView: View {
     @AppStorage("keyboardEnabled") private var keyboardEnabled: Bool = true
     @AppStorage("showClickButtons") private var showClickButtons: Bool = false
     @AppStorage("dimWhenIdle") private var dimWhenIdle: Bool = true
+    @AppStorage("globeRemapped") private var globeRemapped: Bool = false
     @State private var showSettings = false
 
     var body: some View {
@@ -30,7 +31,7 @@ struct ContentView: View {
 
             TouchSurface(mouse: mouse)
                 .overlay(alignment: .bottom) {
-                    Text("탭 클릭 · 탭 후 다시 눌러 드래그 · 두 손가락 탭 우클릭·스크롤·확대\n세 손가락 위로 홈 · 좌우로 앱 전환")
+                    Text("탭 클릭 · 탭 후 다시 눌러 드래그 · 두 손가락 탭 우클릭·스크롤·확대\n세 손가락 ↕ 확대·축소 ↔ 뒤로·앞으로 · 네 손가락 ↑ 홈 ↔ 앱 전환")
                         .font(.caption2)
                         .foregroundStyle(.white.opacity(0.35))
                         .multilineTextAlignment(.center)
@@ -64,7 +65,8 @@ struct ContentView: View {
                          invertScroll: $invertScroll,
                          keyboardEnabled: $keyboardEnabled,
                          showClickButtons: $showClickButtons,
-                         dimWhenIdle: $dimWhenIdle)
+                         dimWhenIdle: $dimWhenIdle,
+                         globeRemapped: $globeRemapped)
                 .environmentObject(mouse)
         }
     }
@@ -105,6 +107,7 @@ struct SettingsView: View {
     @Binding var keyboardEnabled: Bool
     @Binding var showClickButtons: Bool
     @Binding var dimWhenIdle: Bool
+    @Binding var globeRemapped: Bool
 
     var body: some View {
         NavigationStack {
@@ -128,6 +131,11 @@ struct SettingsView: View {
                     Toggle("제스처 단축키 (확대, 홈, 앱 전환)", isOn: $keyboardEnabled)
                 } footer: {
                     Text("마우스에 키보드를 함께 붙여 단축키를 보냅니다. 켜고 끈 뒤에는 아이패드에서 이 기기를 지우고 다시 연결해야 합니다. 연결이 안 되면 꺼 보세요.")
+                }
+                Section {
+                    Toggle("아이패드에서 Control을 Globe로 바꿨어요", isOn: $globeRemapped)
+                } footer: {
+                    Text("켜면 네 손가락 위는 Globe+H(홈), 좌우는 Globe+←/→(이전·다음 앱)로 보냅니다. 아이패드 설정 > 일반 > 키보드 > 하드웨어 키보드 > 보조 키에서 Control 키를 Globe로 바꾼 경우에만 켜세요. 끄면 Command+H, Command+Tab을 씁니다.")
                 }
                 Section("다시 연결") {
                     Button("광고 다시 시작") { mouse.start() }

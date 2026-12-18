@@ -9,10 +9,10 @@ import UIKit
 /// - 두 손가락 탭: 오른쪽 클릭
 /// - 두 손가락으로 밀기: 위아래·좌우 스크롤
 /// - 두 손가락 벌리기/모으기: 확대/축소 (Command + / Command -)
-/// - 세 손가락 위로 밀기: 홈 화면 (Control+H)
-/// - 세 손가락 좌우로 밀기: 이전/다음 앱 (Control+←/→)
-///   아이패드 설정 > 일반 > 키보드 > 하드웨어 키보드 > 보조 키에서 Control을 Globe로
-///   바꿔 두면 Globe+H, Globe+←/→ 로 동작한다.
+/// - 세 손가락 위아래: 확대/축소 (Command + / Command -)
+/// - 세 손가락 좌우: 뒤로/앞으로 (Command [ / Command ])
+/// - 네 손가락 위로: 홈 (Command H, Globe 설정 시 Globe H)
+/// - 네 손가락 좌우: 앱 전환 (Command Tab, Globe 설정 시 Globe ←/→)
 struct TouchSurface: UIViewRepresentable {
     let mouse: HIDMouse
 
@@ -30,14 +30,17 @@ struct TouchSurface: UIViewRepresentable {
 final class SurfaceView: UIView {
     weak var mouse: HIDMouse?
 
-    private enum Mode { case undecided, move, scroll, pinch, three, done }
+    private enum Mode { case undecided, move, scroll, pinch, threeZoom, threeNav, four, done }
 
     private var last: [UITouch: CGPoint] = [:]
     private var mode: Mode = .undecided
     private var gestureStart = Date()
     private var maxFingers = 0
     private var travel: CGFloat = 0           // 손가락 중심이 움직인 총거리
-    private var threeTotal = CGPoint.zero     // 세 손가락 누적 이동
+    private var threeTotal = CGPoint.zero     // 세·네 손가락 누적 이동
+    private var zoomLastStep: CGFloat = 0
+    private var twoFingerOrigin: CGFloat = 0  // 두 손가락이 처음 닿았을 때 사이 거리
+    private let zoomStep: CGFloat = 40
     private var pinchStartDistance: CGFloat = 0
     private var pinchLastStep: CGFloat = 0
     private var twoStart: [UITouch: CGPoint] = [:]
@@ -100,6 +103,12 @@ final class SurfaceView: UIView {
             pinchStartDistance = twoFingerDistance()
             pinchLastStep = 0
             twoStart = last
+            twoFingerOrigin = pinchStartDistance
+        }
+        if last.count >= 3 && mode != .done {
+            // 손가락 수가 늘면 누적값을 새로 센다.
+            threeTotal = .zero
+            mode = .undecided
         }
         if last.count >= 2 && mode == .move { mode = .undecided }
     }
@@ -120,8 +129,10 @@ final class SurfaceView: UIView {
             }
         case 2:
             handleTwoFingers(dx: dx, dy: dy)
-        default:
+        case 3:
             handleThreeFingers(dx: dx, dy: dy)
+        default:
+            handleFourFingers(dx: dx, dy: dy)
         }
     }
 
@@ -149,6 +160,12 @@ final class SurfaceView: UIView {
                 }
             }
         }
+        // 스크롤로 시작했어도 손가락 사이가 크게 벌어지거나 좁혀지면 확대/축소로 바꾼다.
+        if mode == .scroll && abs(twoFingerDistance() - twoFingerOrigin) > 45 {
+            mode = .pinch
+            pinchStartDistance = twoFingerDistance()
+            pinchLastStep = 0
+        }
         let spread = twoFingerDistance() - pinchStartDistance
 
         switch mode {
@@ -167,18 +184,68 @@ final class SurfaceView: UIView {
         }
     }
 
+    private var globeRemapped: Bool {
+        UserDefaults.standard.bool(forKey: "globeRemapped")
+    }
+
     private func handleThreeFingers(dx: CGFloat, dy: CGFloat) {
         guard mode != .done else { return }
-        mode = .three
+        threeTotal.x += dx
+        threeTotal.y += dy
+
+        if mode != .threeZoom && mode != .threeNav {
+            guard hypot(threeTotal.x, threeTotal.y) > 18 else { return }
+            if abs(threeTotal.y) >= abs(threeTotal.x) {
+                mode = .threeZoom
+                threeTotal = .zero
+                zoomLastStep = 0
+            } else {
+                mode = .threeNav
+            }
+        }
+
+        switch mode {
+        case .threeZoom:
+            // 위로 밀면 확대, 아래로 밀면 축소. 밀어 올린 거리만큼 여러 번 보낸다.
+            let steps = (-threeTotal.y / zoomStep).rounded(.towardZero)
+            if steps != zoomLastStep {
+                let zoomIn = steps > zoomLastStep
+                zoomLastStep = steps
+                mouse?.pressKey(zoomIn ? HID.keyEqual : HID.keyMinus, mod: HID.modCommand)
+                haptic.impactOccurred()
+            }
+        case .threeNav:
+            if abs(threeTotal.x) > threeFingerDistance {
+                // 오른쪽으로 밀면 뒤로, 왼쪽으로 밀면 앞으로 (페이지를 넘기는 느낌)
+                mouse?.pressKey(threeTotal.x > 0 ? HID.keyBracketLeft : HID.keyBracketRight,
+                                mod: HID.modCommand)
+                haptic.impactOccurred()
+                mode = .done
+            }
+        default:
+            break
+        }
+    }
+
+    private func handleFourFingers(dx: CGFloat, dy: CGFloat) {
+        guard mode != .done else { return }
+        mode = .four
         threeTotal.x += dx
         threeTotal.y += dy
         if -threeTotal.y > threeFingerDistance && -threeTotal.y > abs(threeTotal.x) {
-            mouse?.pressKey(HID.keyH, mod: HID.modControl)        // Globe+H = 홈
+            if globeRemapped {
+                mouse?.pressKey(HID.keyH, mod: HID.modControl)    // Globe+H
+            } else {
+                mouse?.pressKey(HID.keyH, mod: HID.modCommand)    // Command+H
+            }
             haptic.impactOccurred()
             mode = .done
         } else if abs(threeTotal.x) > threeFingerDistance && abs(threeTotal.x) > abs(threeTotal.y) {
-            // Globe+← / → = 이전/다음 앱
-            mouse?.pressKey(threeTotal.x < 0 ? HID.keyRight : HID.keyLeft, mod: HID.modControl)
+            if globeRemapped {
+                mouse?.pressKey(threeTotal.x < 0 ? HID.keyRight : HID.keyLeft, mod: HID.modControl)
+            } else {
+                mouse?.pressKey(HID.keyTab, mod: HID.modCommand)  // 직전 앱
+            }
             haptic.impactOccurred()
             mode = .done
         }
