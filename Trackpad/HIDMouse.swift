@@ -154,9 +154,9 @@ final class HIDMouse: NSObject, ObservableObject {
                                              .readEncryptionRequired, .writeEncryptionRequired]
 
         let info = makeChar(HID.hidInformation, [.read], encRead)
-        let control = makeChar(HID.controlPoint, [.writeWithoutResponse], [.writeable, .writeEncryptionRequired])
+        let control = makeChar(HID.controlPoint, [.write, .writeWithoutResponse], [.writeable, .writeEncryptionRequired])
         let map = makeChar(HID.reportMap, [.read], encRead)
-        let mode = makeChar(HID.protocolMode, [.read, .writeWithoutResponse], encRW)
+        let mode = makeChar(HID.protocolMode, [.read, .write], encRW)
 
         let report = makeChar(HID.report, [.read, .notify], encRead)
         report.descriptors = [CBMutableDescriptor(type: HID.reportReference,
@@ -171,6 +171,8 @@ final class HIDMouse: NSObject, ObservableObject {
         let dis = CBMutableService(type: HID.deviceInformation, primary: true)
         dis.characteristics = [
             makeChar(HID.manufacturerName, [.read], [.readable]),
+            makeChar(HID.modelNumber, [.read], [.readable]),
+            makeChar(HID.firmwareRevision, [.read], [.readable]),
             makeChar(HID.pnpID, [.read], [.readable])
         ]
 
@@ -207,6 +209,8 @@ final class HIDMouse: NSObject, ObservableObject {
         case "2A4D": return Data([0, 0, 0, 0])
         case "2A33": return Data([0, 0, 0])
         case "2A29": return Data("Trackpad".utf8)
+        case "2A24": return Data("TP-01".utf8)
+        case "2A26": return Data("0.1.1".utf8)
         case "2A50": return HID.pnpIDValue
         case "2A19": return Data([100])
         default: return nil
@@ -271,6 +275,7 @@ extension HIDMouse: CBPeripheralManagerDelegate {
     }
 
     func peripheralManager(_ peripheral: CBPeripheralManager, didReceiveRead request: CBATTRequest) {
+        note("읽기 요청 \(HID.short(request.characteristic.uuid)) offset \(request.offset)")
         guard let full = readValue(request.characteristic.uuid) else {
             peripheral.respond(to: request, withResult: .attributeNotFound)
             return
@@ -355,18 +360,20 @@ enum HID {
     static let bootMouseInput = sig("2A33")
     static let reportReference = sig("2908")
     static let manufacturerName = sig("2A29")
+    static let modelNumber = sig("2A24")
+    static let firmwareRevision = sig("2A26")
     static let pnpID = sig("2A50")
     static let batteryLevel = sig("2A19")
 
     // 광고용 (16비트)
-    static let advertisedUUIDs: [CBUUID] = [CBUUID(string: "1812"), CBUUID(string: "180F")]
+    static let advertisedUUIDs: [CBUUID] = [CBUUID(string: "1812"), CBUUID(string: "180F"), CBUUID(string: "180A")]
 
     /// HID 1.11, 국가코드 0, 플래그 RemoteWake|NormallyConnectable
     static let hidInformationValue = Data([0x11, 0x01, 0x00, 0x02])
     /// Report ID 0, Input
     static let reportReferenceValue = Data([0x00, 0x01])
     /// USB 벤더 ID 소스, 임의 VID/PID, 버전 1.0
-    static let pnpIDValue = Data([0x02, 0x6B, 0x1D, 0x46, 0x02, 0x00, 0x01])
+    static let pnpIDValue = Data([0x02, 0x34, 0x12, 0x01, 0x00, 0x00, 0x01])
 
     /// 버튼 3개 + X + Y + 휠. Report ID 없음, 입력 보고서 4바이트.
     static let mouseReportMap = Data([
