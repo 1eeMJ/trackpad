@@ -538,4 +538,7 @@ enum HID {
     static let keyEqual: UInt8 = 0x2E
     static let keyMinus: UInt8 = 0x2D
     static let modCommand: UInt8 = 0x08
+    static let modControl: UInt8 = 0x01
+    static let keyRight: UInt8 = 0x4F
+    static let keyLeft: UInt8 = 0x50
 }

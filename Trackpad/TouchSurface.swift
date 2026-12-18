@@ -9,8 +9,10 @@ import UIKit
 /// - 두 손가락 탭: 오른쪽 클릭
 /// - 두 손가락으로 밀기: 위아래·좌우 스크롤
 /// - 두 손가락 벌리기/모으기: 확대/축소 (Command + / Command -)
-/// - 세 손가락 위로 밀기: 홈 화면 (Consumer AC Home)
-/// - 세 손가락 좌우로 밀기: 최근 앱으로 전환 (Command Tab)
+/// - 세 손가락 위로 밀기: 홈 화면 (Control+H)
+/// - 세 손가락 좌우로 밀기: 이전/다음 앱 (Control+←/→)
+///   아이패드 설정 > 일반 > 키보드 > 하드웨어 키보드 > 보조 키에서 Control을 Globe로
+///   바꿔 두면 Globe+H, Globe+←/→ 로 동작한다.
 struct TouchSurface: UIViewRepresentable {
     let mouse: HIDMouse
 
@@ -171,11 +173,12 @@ final class SurfaceView: UIView {
         threeTotal.x += dx
         threeTotal.y += dy
         if -threeTotal.y > threeFingerDistance && -threeTotal.y > abs(threeTotal.x) {
-            mouse?.pressConsumer(HID.consumerHome)               // 홈 버튼
+            mouse?.pressKey(HID.keyH, mod: HID.modControl)        // Globe+H = 홈
             haptic.impactOccurred()
             mode = .done
         } else if abs(threeTotal.x) > threeFingerDistance && abs(threeTotal.x) > abs(threeTotal.y) {
-            mouse?.pressKey(HID.keyTab, mod: HID.modCommand)     // 최근 앱
+            // Globe+← / → = 이전/다음 앱
+            mouse?.pressKey(threeTotal.x < 0 ? HID.keyRight : HID.keyLeft, mod: HID.modControl)
             haptic.impactOccurred()
             mode = .done
         }
