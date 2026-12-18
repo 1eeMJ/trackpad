@@ -1,0 +1,51 @@
+name: Build IPA
+
+# main에 푸시하면 macOS 서버에서 서명 안 된 IPA를 만들고 Releases에 올린다.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-ipa
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select Xcode
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Install XcodeGen
+        run: command -v xcodegen || brew install xcodegen
+
+      - name: Build
+        run: bash scripts/build_unsigned_ipa.sh
+
+      - name: Name the file
+        id: meta
+        run: |
+          TAG="build-${{ github.run_number }}"
+          cp build/Trackpad-unsigned.ipa "build/Trackpad-${TAG}.ipa"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: "Trackpad ${{ steps.meta.outputs.tag }}"
+          prerelease: true
+          body: |
+            서명 안 된 IPA입니다. 윈도우의 Sideloadly로 내 Apple ID로 서명해서 설치하세요.
+            무료 Apple ID로 설치한 앱은 7일 뒤 다시 설치해야 합니다.
+          files: build/Trackpad-${{ steps.meta.outputs.tag }}.ipa

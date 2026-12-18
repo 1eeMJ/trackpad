@@ -1,0 +1,401 @@
+import Foundation
+import CoreBluetooth
+import QuartzCore
+
+/// 아이폰을 블루투스 LE 마우스(HID over GATT)로 광고하는 클래스.
+///
+/// 핵심 우회: CoreBluetooth는 앱이 HID 서비스를 16비트 UUID "1812"로 등록하면
+/// "The specified UUID is not allowed" 오류로 거부한다. 같은 UUID를 128비트 전체
+/// 표기(00001812-0000-1000-8000-00805F9B34FB)로 등록하면 통과하고, 상대 기기는
+/// 이를 표준 HID 서비스로 읽는다. 애플이 공식 지원하지 않는 동작이라 iOS 업데이트로
+/// 막힐 수 있다.
+///
+/// 광고 패킷에는 16비트 UUID를 넣는다. 아이패드 블루투스 목록은 16비트 서비스
+/// UUID로 기기 종류를 판단하기 때문이다.
+final class HIDMouse: NSObject, ObservableObject {
+
+    enum State: Equatable {
+        case idle
+        case bluetoothOff
+        case unauthorized
+        case unsupported
+        case serviceRejected(String)
+        case advertising
+        case connected
+    }
+
+    @Published private(set) var state: State = .idle
+    @Published private(set) var log: [String] = []
+
+    // MARK: 설정값 (ContentView에서 바꿈)
+    var sensitivity: Double = 1.6
+    var scrollSpeed: Double = 1.0
+    var invertScroll: Bool = false
+
+    // MARK: 내부 상태
+    private var manager: CBPeripheralManager?
+    private var reportChar: CBMutableCharacteristic?
+    private var bootChar: CBMutableCharacteristic?
+    private var pendingServices: [CBMutableService] = []
+    private var reportSubscribed = false
+    private var bootSubscribed = false
+    private var protocolMode: UInt8 = 1   // 1 = Report, 0 = Boot
+    private var canSend = true
+    private var queued: (Data, CBMutableCharacteristic)?
+
+    private var link: CADisplayLink?
+    private var accX: Double = 0
+    private var accY: Double = 0
+    private var accWheel: Double = 0
+    private var buttons: UInt8 = 0
+    private var buttonsDirty = false
+
+    // MARK: - 시작 / 정지
+
+    func start() {
+        if manager == nil {
+            manager = CBPeripheralManager(delegate: self, queue: nil)
+            note("블루투스 준비 중")
+        } else if manager?.state == .poweredOn {
+            advertise()
+        }
+        if link == nil {
+            let l = CADisplayLink(target: self, selector: #selector(tick))
+            l.add(to: .main, forMode: .common)
+            link = l
+        }
+    }
+
+    func stopAdvertising() {
+        manager?.stopAdvertising()
+        if state == .advertising { state = .idle }
+        note("광고 중지")
+    }
+
+    // MARK: - 입력 (제스처에서 호출)
+
+    func move(dx: Double, dy: Double) {
+        accX += dx * sensitivity
+        accY += dy * sensitivity
+    }
+
+    func scroll(dy: Double) {
+        // 손가락을 위로 밀면(dy < 0) 트랙패드처럼 내용이 위로 올라가게 한다.
+        let sign: Double = invertScroll ? -1 : 1
+        accWheel += dy * 0.12 * scrollSpeed * sign
+    }
+
+    func setButton(_ mask: UInt8, down: Bool) {
+        if down { buttons |= mask } else { buttons &= ~mask }
+        buttonsDirty = true
+        flush(force: true)
+    }
+
+    func click(_ mask: UInt8 = 0x01) {
+        setButton(mask, down: true)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) { [weak self] in
+            self?.setButton(mask, down: false)
+        }
+    }
+
+    // MARK: - 전송
+
+    @objc private func tick() {
+        flush(force: false)
+    }
+
+    private var activeChar: CBMutableCharacteristic? {
+        if protocolMode == 0, bootSubscribed { return bootChar }
+        if reportSubscribed { return reportChar }
+        if bootSubscribed { return bootChar }
+        return nil
+    }
+
+    private func flush(force: Bool) {
+        let x = Int8(clamping: Int(accX.rounded(.towardZero)))
+        let y = Int8(clamping: Int(accY.rounded(.towardZero)))
+        let w = Int8(clamping: Int(accWheel.rounded(.towardZero)))
+        guard force || buttonsDirty || x != 0 || y != 0 || w != 0 else { return }
+        accX -= Double(x)
+        accY -= Double(y)
+        accWheel -= Double(w)
+        buttonsDirty = false
+
+        guard let ch = activeChar else { return }
+        let packet: Data
+        if ch === bootChar {
+            packet = Data([buttons, UInt8(bitPattern: x), UInt8(bitPattern: y)])
+        } else {
+            packet = Data([buttons, UInt8(bitPattern: x), UInt8(bitPattern: y), UInt8(bitPattern: w)])
+        }
+        send(packet, on: ch)
+    }
+
+    private func send(_ data: Data, on ch: CBMutableCharacteristic) {
+        guard let manager = manager, manager.state == .poweredOn else { return }
+        guard canSend else { queued = (data, ch); return }
+        canSend = manager.updateValue(data, for: ch, onSubscribedCentrals: nil)
+        if !canSend { queued = (data, ch) }
+    }
+
+    // MARK: - GATT 구성
+
+    private func makeChar(_ uuid: CBUUID,
+                          _ props: CBCharacteristicProperties,
+                          _ perms: CBAttributePermissions) -> CBMutableCharacteristic {
+        // 값은 nil로 두고 읽기 요청 때 돌려준다. 값을 미리 넣으면 읽기 전용만 허용돼서
+        // notify/write 속성과 함께 쓰면 add(service)에서 앱이 바로 죽는다.
+        CBMutableCharacteristic(type: uuid, properties: props, value: nil, permissions: perms)
+    }
+
+    private func buildServices() -> [CBMutableService] {
+        let encRead: CBAttributePermissions = [.readable, .readEncryptionRequired]
+        let encRW: CBAttributePermissions = [.readable, .writeable,
+                                             .readEncryptionRequired, .writeEncryptionRequired]
+
+        let info = makeChar(HID.hidInformation, [.read], encRead)
+        let control = makeChar(HID.controlPoint, [.writeWithoutResponse], [.writeable, .writeEncryptionRequired])
+        let map = makeChar(HID.reportMap, [.read], encRead)
+        let mode = makeChar(HID.protocolMode, [.read, .writeWithoutResponse], encRW)
+
+        let report = makeChar(HID.report, [.read, .notify], encRead)
+        report.descriptors = [CBMutableDescriptor(type: HID.reportReference,
+                                                  value: HID.reportReferenceValue)]
+        let boot = makeChar(HID.bootMouseInput, [.read, .notify], encRead)
+        reportChar = report
+        bootChar = boot
+
+        let hid = CBMutableService(type: HID.service, primary: true)
+        hid.characteristics = [info, control, map, mode, report, boot]
+
+        let dis = CBMutableService(type: HID.deviceInformation, primary: true)
+        dis.characteristics = [
+            makeChar(HID.manufacturerName, [.read], [.readable]),
+            makeChar(HID.pnpID, [.read], [.readable])
+        ]
+
+        let bas = CBMutableService(type: HID.batteryService, primary: true)
+        bas.characteristics = [makeChar(HID.batteryLevel, [.read, .notify], [.readable])]
+
+        return [hid, dis, bas]
+    }
+
+    private func addNextService() {
+        guard let manager = manager else { return }
+        if pendingServices.isEmpty {
+            advertise()
+            return
+        }
+        manager.add(pendingServices.removeFirst())
+    }
+
+    private func advertise() {
+        guard let manager = manager, manager.state == .poweredOn else { return }
+        if case .serviceRejected = state { return }
+        manager.stopAdvertising()
+        manager.startAdvertising([
+            CBAdvertisementDataLocalNameKey: "Trackpad",
+            CBAdvertisementDataServiceUUIDsKey: HID.advertisedUUIDs
+        ])
+    }
+
+    private func readValue(_ uuid: CBUUID) -> Data? {
+        switch HID.short(uuid) {
+        case "2A4A": return HID.hidInformationValue
+        case "2A4B": return HID.mouseReportMap
+        case "2A4E": return Data([protocolMode])
+        case "2A4D": return Data([0, 0, 0, 0])
+        case "2A33": return Data([0, 0, 0])
+        case "2A29": return Data("Trackpad".utf8)
+        case "2A50": return HID.pnpIDValue
+        case "2A19": return Data([100])
+        default: return nil
+        }
+    }
+
+    private func note(_ text: String) {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss"
+        log.append("\(f.string(from: Date()))  \(text)")
+        if log.count > 60 { log.removeFirst(log.count - 60) }
+    }
+}
+
+// MARK: - CBPeripheralManagerDelegate
+
+extension HIDMouse: CBPeripheralManagerDelegate {
+
+    func peripheralManagerDidUpdateState(_ peripheral: CBPeripheralManager) {
+        switch peripheral.state {
+        case .poweredOn:
+            note("블루투스 켜짐, 서비스 등록 시작")
+            peripheral.removeAllServices()
+            pendingServices = buildServices()
+            addNextService()
+        case .poweredOff:
+            state = .bluetoothOff
+            note("블루투스 꺼짐")
+        case .unauthorized:
+            state = .unauthorized
+            note("블루투스 권한 없음")
+        case .unsupported:
+            state = .unsupported
+            note("이 기기는 BLE 주변기기 모드를 지원하지 않음")
+        default:
+            break
+        }
+    }
+
+    func peripheralManager(_ peripheral: CBPeripheralManager, didAdd service: CBService, error: Error?) {
+        let id = HID.short(service.uuid)
+        if let error = error {
+            note("서비스 \(id) 등록 실패: \(error.localizedDescription)")
+            if id == "1812" {
+                state = .serviceRejected(error.localizedDescription)
+                pendingServices.removeAll()
+                return
+            }
+        } else {
+            note("서비스 \(id) 등록됨")
+        }
+        addNextService()
+    }
+
+    func peripheralManagerDidStartAdvertising(_ peripheral: CBPeripheralManager, error: Error?) {
+        if let error = error {
+            note("광고 실패: \(error.localizedDescription)")
+            return
+        }
+        if state != .connected { state = .advertising }
+        note("광고 시작. 아이패드 설정 > 블루투스에서 이 아이폰을 고르세요")
+    }
+
+    func peripheralManager(_ peripheral: CBPeripheralManager, didReceiveRead request: CBATTRequest) {
+        guard let full = readValue(request.characteristic.uuid) else {
+            peripheral.respond(to: request, withResult: .attributeNotFound)
+            return
+        }
+        // 보고서 맵은 기본 MTU보다 길어서 offset을 나눠 읽는다. offset을 무시하면
+        // 아이패드가 깨진 맵을 받고 마우스로 인정하지 않는다.
+        guard request.offset <= full.count else {
+            peripheral.respond(to: request, withResult: .invalidOffset)
+            return
+        }
+        request.value = full.subdata(in: request.offset..<full.count)
+        peripheral.respond(to: request, withResult: .success)
+    }
+
+    func peripheralManager(_ peripheral: CBPeripheralManager, didReceiveWrite requests: [CBATTRequest]) {
+        for r in requests where HID.short(r.characteristic.uuid) == "2A4E" {
+            if let v = r.value?.first {
+                protocolMode = v == 0 ? 0 : 1
+                note("프로토콜 모드: \(protocolMode == 0 ? "Boot" : "Report")")
+            }
+        }
+        if let first = requests.first, first.characteristic.properties.contains(.write) {
+            peripheral.respond(to: first, withResult: .success)
+        }
+    }
+
+    func peripheralManager(_ peripheral: CBPeripheralManager, central: CBCentral,
+                           didSubscribeTo characteristic: CBCharacteristic) {
+        if characteristic === reportChar { reportSubscribed = true }
+        if characteristic === bootChar { bootSubscribed = true }
+        state = .connected
+        note("아이패드가 연결됨 (\(HID.short(characteristic.uuid)) 구독)")
+    }
+
+    func peripheralManager(_ peripheral: CBPeripheralManager, central: CBCentral,
+                           didUnsubscribeFrom characteristic: CBCharacteristic) {
+        if characteristic === reportChar { reportSubscribed = false }
+        if characteristic === bootChar { bootSubscribed = false }
+        if !reportSubscribed && !bootSubscribed {
+            state = .advertising
+            note("연결 끊김")
+        }
+    }
+
+    func peripheralManagerIsReady(toUpdateSubscribers peripheral: CBPeripheralManager) {
+        canSend = true
+        if let q = queued {
+            queued = nil
+            send(q.0, on: q.1)
+        }
+    }
+}
+
+// MARK: - HID 규격 값
+
+enum HID {
+    static func sig(_ hex: String) -> CBUUID {
+        CBUUID(string: "0000\(hex)-0000-1000-8000-00805F9B34FB")
+    }
+
+    static func short(_ uuid: CBUUID) -> String {
+        let s = uuid.uuidString.uppercased()
+        if s.count == 4 { return s }
+        if s.hasPrefix("0000"), s.hasSuffix("-0000-1000-8000-00805F9B34FB") {
+            let start = s.index(s.startIndex, offsetBy: 4)
+            let end = s.index(s.startIndex, offsetBy: 8)
+            return String(s[start..<end])
+        }
+        return s
+    }
+
+    // GATT 등록용 (128비트)
+    static let service = sig("1812")
+    static let deviceInformation = sig("180A")
+    static let batteryService = sig("180F")
+
+    static let hidInformation = sig("2A4A")
+    static let reportMap = sig("2A4B")
+    static let controlPoint = sig("2A4C")
+    static let report = sig("2A4D")
+    static let protocolMode = sig("2A4E")
+    static let bootMouseInput = sig("2A33")
+    static let reportReference = sig("2908")
+    static let manufacturerName = sig("2A29")
+    static let pnpID = sig("2A50")
+    static let batteryLevel = sig("2A19")
+
+    // 광고용 (16비트)
+    static let advertisedUUIDs: [CBUUID] = [CBUUID(string: "1812"), CBUUID(string: "180F")]
+
+    /// HID 1.11, 국가코드 0, 플래그 RemoteWake|NormallyConnectable
+    static let hidInformationValue = Data([0x11, 0x01, 0x00, 0x02])
+    /// Report ID 0, Input
+    static let reportReferenceValue = Data([0x00, 0x01])
+    /// USB 벤더 ID 소스, 임의 VID/PID, 버전 1.0
+    static let pnpIDValue = Data([0x02, 0x6B, 0x1D, 0x46, 0x02, 0x00, 0x01])
+
+    /// 버튼 3개 + X + Y + 휠. Report ID 없음, 입력 보고서 4바이트.
+    static let mouseReportMap = Data([
+        0x05, 0x01,       // Usage Page (Generic Desktop)
+        0x09, 0x02,       // Usage (Mouse)
+        0xA1, 0x01,       // Collection (Application)
+        0x09, 0x01,       //   Usage (Pointer)
+        0xA1, 0x00,       //   Collection (Physical)
+        0x05, 0x09,       //     Usage Page (Button)
+        0x19, 0x01,       //     Usage Minimum (1)
+        0x29, 0x03,       //     Usage Maximum (3)
+        0x15, 0x00,       //     Logical Minimum (0)
+        0x25, 0x01,       //     Logical Maximum (1)
+        0x95, 0x03,       //     Report Count (3)
+        0x75, 0x01,       //     Report Size (1)
+        0x81, 0x02,       //     Input (Data, Var, Abs)
+        0x95, 0x01,       //     Report Count (1)
+        0x75, 0x05,       //     Report Size (5)
+        0x81, 0x03,       //     Input (Const) padding
+        0x05, 0x01,       //     Usage Page (Generic Desktop)
+        0x09, 0x30,       //     Usage (X)
+        0x09, 0x31,       //     Usage (Y)
+        0x09, 0x38,       //     Usage (Wheel)
+        0x15, 0x81,       //     Logical Minimum (-127)
+        0x25, 0x7F,       //     Logical Maximum (127)
+        0x75, 0x08,       //     Report Size (8)
+        0x95, 0x03,       //     Report Count (3)
+        0x81, 0x06,       //     Input (Data, Var, Rel)
+        0xC0,             //   End Collection
+        0xC0              // End Collection
+    ])
+}

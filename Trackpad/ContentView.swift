@@ -1,0 +1,126 @@
+import SwiftUI
+
+struct ContentView: View {
+    @EnvironmentObject var mouse: HIDMouse
+    @AppStorage("sensitivity") private var sensitivity: Double = 1.6
+    @AppStorage("scrollSpeed") private var scrollSpeed: Double = 1.0
+    @AppStorage("invertScroll") private var invertScroll: Bool = false
+    @State private var showSettings = false
+
+    var body: some View {
+        VStack(spacing: 12) {
+            HStack {
+                Circle()
+                    .fill(statusColor)
+                    .frame(width: 10, height: 10)
+                Text(statusText)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button {
+                    showSettings = true
+                } label: {
+                    Image(systemName: "slider.horizontal.3")
+                }
+            }
+            .padding(.horizontal, 4)
+
+            TouchSurface(mouse: mouse)
+                .overlay(alignment: .bottom) {
+                    Text("한 손가락 이동 · 탭 클릭 · 두 손가락 탭 우클릭 · 두 손가락 스크롤 · 꾹 누르고 드래그")
+                        .font(.caption2)
+                        .foregroundStyle(.white.opacity(0.35))
+                        .multilineTextAlignment(.center)
+                        .padding(12)
+                        .allowsHitTesting(false)
+                }
+
+            HStack(spacing: 10) {
+                Button { mouse.click(0x01) } label: {
+                    Text("클릭").frame(maxWidth: .infinity, minHeight: 48)
+                }
+                Button { mouse.click(0x02) } label: {
+                    Text("우클릭").frame(maxWidth: .infinity, minHeight: 48)
+                }
+            }
+            .buttonStyle(.bordered)
+        }
+        .padding()
+        .preferredColorScheme(.dark)
+        .onAppear(perform: applySettings)
+        .onChange(of: sensitivity) { _ in applySettings() }
+        .onChange(of: scrollSpeed) { _ in applySettings() }
+        .onChange(of: invertScroll) { _ in applySettings() }
+        .sheet(isPresented: $showSettings) {
+            SettingsView(sensitivity: $sensitivity,
+                         scrollSpeed: $scrollSpeed,
+                         invertScroll: $invertScroll)
+                .environmentObject(mouse)
+        }
+    }
+
+    private func applySettings() {
+        mouse.sensitivity = sensitivity
+        mouse.scrollSpeed = scrollSpeed
+        mouse.invertScroll = invertScroll
+    }
+
+    private var statusText: String {
+        switch mouse.state {
+        case .idle: return "준비 중"
+        case .bluetoothOff: return "블루투스를 켜 주세요"
+        case .unauthorized: return "설정에서 블루투스 권한을 허용해 주세요"
+        case .unsupported: return "이 기기는 지원하지 않습니다"
+        case .serviceRejected: return "iOS가 마우스 서비스를 거부했습니다"
+        case .advertising: return "아이패드 블루투스 설정에서 이 아이폰을 고르세요"
+        case .connected: return "연결됨"
+        }
+    }
+
+    private var statusColor: Color {
+        switch mouse.state {
+        case .connected: return .green
+        case .advertising: return .yellow
+        case .idle: return .gray
+        default: return .red
+        }
+    }
+}
+
+struct SettingsView: View {
+    @EnvironmentObject var mouse: HIDMouse
+    @Binding var sensitivity: Double
+    @Binding var scrollSpeed: Double
+    @Binding var invertScroll: Bool
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("감도") {
+                    VStack(alignment: .leading) {
+                        Text("커서 속도 \(sensitivity, specifier: "%.1f")배")
+                        Slider(value: $sensitivity, in: 0.5...4.0, step: 0.1)
+                    }
+                    VStack(alignment: .leading) {
+                        Text("스크롤 속도 \(scrollSpeed, specifier: "%.1f")배")
+                        Slider(value: $scrollSpeed, in: 0.3...3.0, step: 0.1)
+                    }
+                    Toggle("스크롤 방향 반대로", isOn: $invertScroll)
+                }
+                Section("다시 연결") {
+                    Button("광고 다시 시작") { mouse.start() }
+                    Text("다른 기기로 옮기거나 연결이 꼬였다면 아이패드에서 설정 > 손쉬운 사용 > 터치 > AssistiveTouch > 기기에서 이 아이폰을 지운 뒤 다시 연결하세요.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                Section("기록") {
+                    ForEach(Array(mouse.log.reversed().enumerated()), id: \.offset) { _, line in
+                        Text(line).font(.caption.monospaced())
+                    }
+                }
+            }
+            .navigationTitle("설정")
+            .navigationBarTitleDisplayMode(.inline)
+        }
+    }
+}
