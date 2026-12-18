@@ -114,6 +114,7 @@ struct SettingsView: View {
     @Binding var dimWhenIdle: Bool
     @Binding var globeRemapped: Bool
     @Binding var touchpadMode: Bool
+    @AppStorage("hapticLevel") private var hapticLevel: Int = 1
     @AppStorage("host") private var host: String = "ipad"
 
     var body: some View {
@@ -138,6 +139,12 @@ struct SettingsView: View {
                 Section("화면") {
                     Toggle("클릭·우클릭 버튼 보이기", isOn: $showClickButtons)
                     Toggle("20초 동안 안 쓰면 화면 어둡게", isOn: $dimWhenIdle)
+                    Picker("진동", selection: $hapticLevel) {
+                        Text("끔").tag(0)
+                        Text("약").tag(1)
+                        Text("중").tag(2)
+                        Text("강").tag(3)
+                    }
                 }
                 Section {
                     Toggle("제스처 단축키 (확대, 홈, 앱 전환)", isOn: $keyboardEnabled)

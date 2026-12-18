@@ -56,7 +56,19 @@ final class SurfaceView: UIView {
     private let doubleTapWindow: TimeInterval = 0.3
     private let pinchStep: CGFloat = 45
     private let threeFingerDistance: CGFloat = 60
-    private let haptic = UIImpactFeedbackGenerator(style: .light)
+    private let haptics: [UIImpactFeedbackGenerator] = [
+        UIImpactFeedbackGenerator(style: .light),
+        UIImpactFeedbackGenerator(style: .medium),
+        UIImpactFeedbackGenerator(style: .heavy)
+    ]
+    private var lastFingerDown = Date()
+
+    /// 설정의 진동 세기(0 끔, 1 약, 2 중, 3 강)에 맞춰 진동한다.
+    private func buzz() {
+        let level = UserDefaults.standard.object(forKey: "hapticLevel") as? Int ?? 1
+        guard level > 0 else { return }
+        haptics[min(level, 3) - 1].impactOccurred()
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -116,7 +128,7 @@ final class SurfaceView: UIView {
                 guard let self, self.slots.count == 1, !self.rawMoved, !self.dragging else { return }
                 self.dragging = true
                 self.mouse?.setButton(0x01, down: true)
-                self.haptic.impactOccurred()
+                self.buzz()
             }
             holdTimer = work
             DispatchQueue.main.asyncAfter(deadline: .now() + holdDelay, execute: work)
@@ -162,6 +174,7 @@ final class SurfaceView: UIView {
         }
         for t in touches { last[t] = t.location(in: self) }
         maxFingers = max(maxFingers, last.count)
+        lastFingerDown = Date()
 
         // 탭 직후 다시 누르면 버튼을 누른 채로 시작한다 (드래그 또는 더블클릭).
         if freshGesture, last.count == 1,
@@ -179,7 +192,7 @@ final class SurfaceView: UIView {
                       !self.dragging, self.travel < self.tapMaxTravel else { return }
                 self.dragging = true
                 self.mouse?.setButton(0x01, down: true)
-                self.haptic.impactOccurred()
+                self.buzz()
             }
             holdTimer = work
             DispatchQueue.main.asyncAfter(deadline: .now() + holdDelay, execute: work)
@@ -216,8 +229,10 @@ final class SurfaceView: UIView {
             }
         case 2:
             handleTwoFingers(dx: dx, dy: dy)
-        case 3:
+        case 3 where maxFingers < 4:
             handleThreeFingers(dx: dx, dy: dy)
+        case 3:
+            break   // 네 손가락 중 하나를 뗀 경우. 세 손가락 동작으로 넘어가지 않는다.
         default:
             handleFourFingers(dx: dx, dy: dy)
         }
@@ -264,7 +279,7 @@ final class SurfaceView: UIView {
                 let zoomIn = steps > pinchLastStep
                 pinchLastStep = steps
                 sendZoom(zoomIn)
-                haptic.impactOccurred()
+                buzz()
             }
         default:
             break
@@ -317,6 +332,8 @@ final class SurfaceView: UIView {
 
     private func handleThreeFingers(dx: CGFloat, dy: CGFloat) {
         guard mode != .done else { return }
+        // 네 번째 손가락이 곧 닿을 수 있으니 마지막 손가락이 닿고 잠깐은 판단을 미룬다.
+        guard Date().timeIntervalSince(lastFingerDown) > 0.12 else { return }
         threeTotal.x += dx
         threeTotal.y += dy
 
@@ -339,13 +356,13 @@ final class SurfaceView: UIView {
                 let zoomIn = steps > zoomLastStep
                 zoomLastStep = steps
                 sendZoom(zoomIn)
-                haptic.impactOccurred()
+                buzz()
             }
         case .threeNav:
             if abs(threeTotal.x) > threeFingerDistance {
                 // 오른쪽으로 밀면 뒤로, 왼쪽으로 밀면 앞으로 (페이지를 넘기는 느낌)
                 sendBackForward(back: threeTotal.x > 0)
-                haptic.impactOccurred()
+                buzz()
                 mode = .done
             }
         default:
@@ -360,11 +377,11 @@ final class SurfaceView: UIView {
         threeTotal.y += dy
         if -threeTotal.y > threeFingerDistance && -threeTotal.y > abs(threeTotal.x) {
             sendHome()
-            haptic.impactOccurred()
+            buzz()
             mode = .done
         } else if abs(threeTotal.x) > threeFingerDistance && abs(threeTotal.x) > abs(threeTotal.y) {
             sendAppSwitch(next: threeTotal.x < 0)
-            haptic.impactOccurred()
+            buzz()
             mode = .done
         }
     }
