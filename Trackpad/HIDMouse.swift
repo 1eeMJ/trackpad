@@ -58,6 +58,8 @@ final class HIDMouse: NSObject, ObservableObject {
         var x: UInt16
         var y: UInt16
         var down: Bool
+        var reported = false      // tip=1로 한 번이라도 보냈는지
+        var liftAfterSend = false // 보내기 전에 손을 뗀 아주 짧은 탭
     }
     private var pendingServices: [CBMutableService] = []
     private var reportSubscribed = false
@@ -190,16 +192,31 @@ final class HIDMouse: NSObject, ObservableObject {
 
     // MARK: - 트랙패드 모드 입력
 
-    /// 손가락 하나의 위치. x, y는 터치 영역 안에서 0~1 비율.
-    func setContact(slot: Int, x: Double, y: Double, down: Bool) {
+    /// 손가락 하나의 위치. dx, dy는 터치 영역 가운데에서 떨어진 거리(0.1mm 단위).
+    /// 설정의 가로·세로 배율을 곱해서 넓게 잡아 둔 가상 패드 가운데 기준으로 보낸다.
+    func setContact(slot: Int, dx: Double, dy: Double, down: Bool) {
         guard slot >= 0, slot < HID.maxContacts else { return }
-        let cx = UInt16(max(0, min(1, x)) * Double(HID.touchpadMaxX))
-        let cy = UInt16(max(0, min(1, y)) * Double(HID.touchpadMaxY))
+        let d = UserDefaults.standard
+        let gx = d.object(forKey: "padGainX") as? Double ?? 2.5
+        let gy = d.object(forKey: "padGainY") as? Double ?? 0.8
+        let mx = Double(HID.touchpadMaxX), my = Double(HID.touchpadMaxY)
+        let cx = UInt16(max(0, min(mx, mx / 2 + dx * gx)))
+        let cy = UInt16(max(0, min(my, my / 2 + dy * gy)))
         if down {
-            contacts[slot] = Contact(x: cx, y: cy, down: true)
-        } else if contacts[slot] != nil {
-            // 뗀 손가락은 한 번 더 tip=0, confidence=1로 보낸 뒤 지운다.
-            contacts[slot]?.down = false
+            if var c = contacts[slot] {
+                c.x = cx; c.y = cy
+                contacts[slot] = c
+            } else {
+                contacts[slot] = Contact(x: cx, y: cy, down: true)
+            }
+        } else if let c = contacts[slot] {
+            if c.reported {
+                // 뗀 손가락은 한 번 더 tip=0, confidence=1로 보낸 뒤 지운다.
+                contacts[slot]?.down = false
+            } else {
+                // 아직 닿았다고 한 번도 못 보냈으면, 닿음을 먼저 보내고 다음에 뗀다.
+                contacts[slot]?.liftAfterSend = true
+            }
         }
         tpDirty = true
     }
@@ -286,7 +303,12 @@ final class HIDMouse: NSObject, ObservableObject {
             d.append(UInt8(c.x & 0xFF))
             d.append(UInt8((c.x >> 8) & 0x0F) | UInt8((c.y & 0x0F) << 4))
             d.append(UInt8((c.y >> 4) & 0xFF))
-            if !c.down { contacts[i] = nil }
+            if !c.down {
+                contacts[i] = nil
+            } else {
+                contacts[i]?.reported = true
+                if c.liftAfterSend { contacts[i]?.down = false }
+            }
         }
         // 마지막 손가락을 뗀 뒤 빈 보고서를 한 번 더 보내서 정리한다.
         if !contacts.contains(where: { $0 != nil }) && anyContact { tpDirty = true }
@@ -674,9 +696,10 @@ enum HID {
 
     /// 보고서 길이 제한(기본 20바이트) 안에 들어가게 손가락 4개까지만 보낸다.
     static let maxContacts = 4
-    /// 좌표 단위 0.1mm. 아이폰 화면 터치 영역 크기와 비슷하게 잡았다 (60mm x 100mm).
-    static let touchpadMaxX = 600
-    static let touchpadMaxY = 1000
+    /// 좌표 단위 0.1mm. 200mm x 200mm 가상 패드. 아이폰 터치 영역은 가운데에
+    /// 설정 배율만큼 늘려서 놓는다 (배율은 다시 페어링 없이 바꿀 수 있다).
+    static let touchpadMaxX = 2000
+    static let touchpadMaxY = 2000
     /// 스캔 시간 2 + 버튼 1 + 손가락당 4
     static let touchpadReportLength = 3 + maxContacts * 4
 

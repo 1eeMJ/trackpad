@@ -115,6 +115,8 @@ struct SettingsView: View {
     @Binding var globeRemapped: Bool
     @Binding var touchpadMode: Bool
     @AppStorage("hapticLevel") private var hapticLevel: Int = 1
+    @AppStorage("padGainX") private var padGainX: Double = 2.5
+    @AppStorage("padGainY") private var padGainY: Double = 0.8
     @AppStorage("host") private var host: String = "ipad"
 
     var body: some View {
@@ -124,6 +126,22 @@ struct SettingsView: View {
                     Toggle("진짜 트랙패드 모드 (실험)", isOn: $touchpadMode)
                 } footer: {
                     Text("마우스 대신 트랙패드 달린 키보드로 붙어서 손가락 위치를 그대로 보냅니다. 핀치, 세 손가락 홈, 앱 전환 같은 제스처를 아이패드가 직접 처리합니다. 켜고 끈 뒤에는 아이패드에서 기기를 지우고 다시 연결하세요. 아이패드 설정 > 일반 > 트랙패드에서 \"탭하여 클릭\"을 켜야 탭이 클릭이 됩니다. 아래 감도와 단축키 설정은 이 모드에서 쓰지 않습니다.")
+                }
+                if touchpadMode {
+                    Section {
+                        VStack(alignment: .leading) {
+                            Text("가로 움직임 \(padGainX, specifier: "%.1f")배")
+                            Slider(value: $padGainX, in: 0.5...4.0, step: 0.1)
+                        }
+                        VStack(alignment: .leading) {
+                            Text("세로 움직임 \(padGainY, specifier: "%.1f")배")
+                            Slider(value: $padGainY, in: 0.3...4.0, step: 0.1)
+                        }
+                    } header: {
+                        Text("트랙패드 모드 감도")
+                    } footer: {
+                        Text("다시 연결하지 않아도 바로 적용됩니다. 전체 속도는 아이패드 설정 > 일반 > 트랙패드 > 이동 속도에서도 바꿀 수 있어요.")
+                    }
                 }
                 Section("감도") {
                     VStack(alignment: .leading) {

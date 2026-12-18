@@ -106,8 +106,12 @@ final class SurfaceView: UIView {
     private func sendRaw(_ t: UITouch, down: Bool) {
         guard let slot = slots[t], bounds.width > 0, bounds.height > 0 else { return }
         let p = t.location(in: self)
-        mouse?.setContact(slot: slot, x: Double(p.x / bounds.width),
-                          y: Double(p.y / bounds.height), down: down)
+        // 아이폰 1pt는 약 0.167mm. 0.1mm 단위로 바꿔서 가운데 기준 거리로 보낸다.
+        let mmPerPoint = 1.67
+        mouse?.setContact(slot: slot,
+                          dx: Double(p.x - bounds.midX) * mmPerPoint,
+                          dy: Double(p.y - bounds.midY) * mmPerPoint,
+                          down: down)
     }
 
     private func rawBegan(_ touches: Set<UITouch>) {
