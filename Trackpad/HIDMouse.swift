@@ -128,7 +128,7 @@ final class HIDMouse: NSObject, ObservableObject {
 
     /// 홈 같은 시스템 키(Consumer Control) 한 번 누르고 떼기.
     func pressConsumer(_ usage: UInt16) {
-        guard keyboardEnabled, keyQueue.count < 24 else { return }
+        guard keyboardEnabled || touchpadMode, keyQueue.count < 24 else { return }
         keyQueue.append(KeyFrame(mod: 0, key: 0, consumer: usage, ticks: 5))
         keyQueue.append(KeyFrame(mod: 0, key: 0, consumer: 0, ticks: 2))
     }
@@ -283,7 +283,8 @@ final class HIDMouse: NSObject, ObservableObject {
         if keyDirty {
             keyDirty = false
             if kbSubscribed, let kb = kbChar {
-                send(Data([keyMod, 0, keyCode, 0, 0, 0, 0, 0]), on: kb)
+                let osk: UInt8 = consumer == HID.consumerKeyboardToggle ? 1 : 0
+                send(Data([keyMod, 0, keyCode, 0, 0, 0, 0, 0, osk]), on: kb)
             }
         }
         let anyContact = contacts.contains { $0 != nil }
@@ -419,7 +420,7 @@ final class HIDMouse: NSObject, ObservableObject {
 
     private func readValue(_ ch: CBCharacteristic) -> Data? {
         if touchpadMode {
-            if ch === kbChar { return Data(repeating: 0, count: 8) }
+            if ch === kbChar { return Data(repeating: 0, count: 9) }
             if ch === tpChar { return Data(repeating: 0, count: HID.touchpadReportLength) }
             if ch === tpFeatureChar { return HID.touchpadFeature(surfaceOn: surfaceOn) }
             if HID.short(ch.uuid) == "2A4B" { return HID.keyboardReportMapWithID + HID.touchpadReportMap }
@@ -704,10 +705,27 @@ enum HID {
     /// 스캔 시간 2 + 버튼 1 + 손가락당 4
     static let touchpadReportLength = 3 + maxContacts * 4
 
+    /// 화면 키보드 켜고 끄기 (AL Keyboard Layout, 애플 가이드 표 14-3)
+    static let consumerKeyboardToggle: UInt16 = 0x01AE
+
     /// Report ID 1을 붙인 키보드. 가이드는 모든 보고서에 Report ID를 요구한다.
+    /// 끝에 화면 키보드 토글 1비트 + 패딩 7비트를 붙여 9바이트가 된다.
     static let keyboardReportMapWithID: Data = {
         var d = keyboardReportMap
         d.insert(contentsOf: [0x85, 0x01], at: 6)   // Collection(Application) 바로 뒤
+        d.removeLast()                              // End Collection 잠시 빼기
+        d.append(contentsOf: [
+            0x05, 0x0C,       //   Usage Page (Consumer)
+            0x15, 0x00,       //   Logical Minimum (0)
+            0x25, 0x01,       //   Logical Maximum (1)
+            0x0A, 0xAE, 0x01, //   Usage (AL Keyboard Layout) 화면 키보드 토글
+            0x75, 0x01,       //   Report Size (1)
+            0x95, 0x01,       //   Report Count (1)
+            0x81, 0x02,       //   Input (Data, Var, Abs)
+            0x95, 0x07,       //   Report Count (7)
+            0x81, 0x03,       //   Input (Const) padding
+            0xC0              // End Collection
+        ])
         return d
     }()
 

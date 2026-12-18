@@ -22,6 +22,14 @@ struct ContentView: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                 Spacer()
+                if touchpadMode {
+                    Button {
+                        mouse.pressConsumer(HID.consumerKeyboardToggle)
+                    } label: {
+                        Image(systemName: "keyboard")
+                    }
+                    .padding(.trailing, 12)
+                }
                 Button {
                     showSettings = true
                 } label: {
