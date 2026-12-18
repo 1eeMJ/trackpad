@@ -12,6 +12,10 @@ final class IdleDimmer {
         }
     }
     var idleSeconds: TimeInterval = 20
+    /// 설정 화면을 보는 동안은 어둡게 하지 않는다.
+    var paused = false {
+        didSet { if paused { wake() } else { lastTouch = Date() } }
+    }
 
     private var lastTouch = Date()
     private var savedBrightness: CGFloat?
@@ -34,7 +38,7 @@ final class IdleDimmer {
     }
 
     private func check() {
-        guard enabled, savedBrightness == nil,
+        guard enabled, !paused, savedBrightness == nil,
               Date().timeIntervalSince(lastTouch) > idleSeconds else { return }
         savedBrightness = UIScreen.main.brightness
         UIScreen.main.brightness = 0.02

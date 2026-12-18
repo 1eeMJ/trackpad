@@ -201,7 +201,8 @@ final class HIDMouse: NSObject, ObservableObject {
         let gy = d.object(forKey: "padGainY") as? Double ?? 0.8
         let mx = Double(HID.touchpadMaxX), my = Double(HID.touchpadMaxY)
         let cx = UInt16(max(0, min(mx, mx / 2 + dx * gx)))
-        let cy = UInt16(max(0, min(my, my / 2 + dy * gy)))
+        let fy: Double = d.bool(forKey: "padFlipY") ? -1 : 1
+        let cy = UInt16(max(0, min(my, my / 2 + dy * gy * fy)))
         if down {
             if var c = contacts[slot] {
                 c.x = cx; c.y = cy

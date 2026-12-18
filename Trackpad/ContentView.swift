@@ -62,6 +62,7 @@ struct ContentView: View {
         .onChange(of: invertScroll) { _ in applySettings() }
         .onChange(of: keyboardEnabled) { on in mouse.setKeyboardEnabled(on) }
         .onChange(of: touchpadMode) { on in mouse.setTouchpadMode(on) }
+        .onChange(of: showSettings) { open in IdleDimmer.shared.paused = open }
         .onChange(of: dimWhenIdle) { on in IdleDimmer.shared.enabled = on }
         .sheet(isPresented: $showSettings) {
             SettingsView(sensitivity: $sensitivity,
@@ -117,6 +118,7 @@ struct SettingsView: View {
     @AppStorage("hapticLevel") private var hapticLevel: Int = 1
     @AppStorage("padGainX") private var padGainX: Double = 2.5
     @AppStorage("padGainY") private var padGainY: Double = 0.8
+    @AppStorage("padFlipY") private var padFlipY: Bool = false
     @AppStorage("host") private var host: String = "ipad"
 
     var body: some View {
@@ -129,6 +131,7 @@ struct SettingsView: View {
                 }
                 if touchpadMode {
                     Section {
+                        Toggle("위아래 뒤집기", isOn: $padFlipY)
                         VStack(alignment: .leading) {
                             Text("가로 움직임 \(padGainX, specifier: "%.1f")배")
                             Slider(value: $padGainX, in: 0.5...4.0, step: 0.1)
@@ -140,7 +143,7 @@ struct SettingsView: View {
                     } header: {
                         Text("트랙패드 모드 감도")
                     } footer: {
-                        Text("다시 연결하지 않아도 바로 적용됩니다. 전체 속도는 아이패드 설정 > 일반 > 트랙패드 > 이동 속도에서도 바꿀 수 있어요.")
+                        Text("다시 연결하지 않아도 바로 적용됩니다. 두 손가락 스크롤 방향만 반대라면 이 스위치 말고 아이패드 설정 > 일반 > 트랙패드 > 자연스러운 스크롤을 바꾸세요. 전체 속도는 아이패드 설정 > 일반 > 트랙패드 > 이동 속도에서도 바꿀 수 있어요.")
                     }
                 }
                 Section("감도") {
