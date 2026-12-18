@@ -9,7 +9,7 @@ import UIKit
 /// - 두 손가락 탭: 오른쪽 클릭
 /// - 두 손가락으로 밀기: 위아래·좌우 스크롤
 /// - 두 손가락 벌리기/모으기: 확대/축소 (Command + / Command -)
-/// - 세 손가락 위로 밀기: 홈 화면 (Command H)
+/// - 세 손가락 위로 밀기: 홈 화면 (Consumer AC Home)
 /// - 세 손가락 좌우로 밀기: 최근 앱으로 전환 (Command Tab)
 struct TouchSurface: UIViewRepresentable {
     let mouse: HIDMouse
@@ -38,13 +38,14 @@ final class SurfaceView: UIView {
     private var threeTotal = CGPoint.zero     // 세 손가락 누적 이동
     private var pinchStartDistance: CGFloat = 0
     private var pinchLastStep: CGFloat = 0
+    private var twoStart: [UITouch: CGPoint] = [:]
     private var dragging = false
     private var lastTapEnd = Date.distantPast
 
     private let tapMaxDuration: TimeInterval = 0.22
     private let tapMaxTravel: CGFloat = 10
     private let doubleTapWindow: TimeInterval = 0.3
-    private let pinchStep: CGFloat = 60
+    private let pinchStep: CGFloat = 45
     private let threeFingerDistance: CGFloat = 60
     private let haptic = UIImpactFeedbackGenerator(style: .light)
 
@@ -96,6 +97,7 @@ final class SurfaceView: UIView {
         if last.count == 2 {
             pinchStartDistance = twoFingerDistance()
             pinchLastStep = 0
+            twoStart = last
         }
         if last.count >= 2 && mode == .move { mode = .undecided }
     }
@@ -122,17 +124,30 @@ final class SurfaceView: UIView {
     }
 
     private func handleTwoFingers(dx: CGFloat, dy: CGFloat) {
-        let spread = twoFingerDistance() - pinchStartDistance
-
         if mode == .undecided || mode == .move {
-            // 두 손가락 사이 거리가 중심 이동보다 크게 변하면 확대/축소, 아니면 스크롤.
-            if abs(spread) > 30 && abs(spread) > travel {
-                mode = .pinch
-                pinchLastStep = 0
-            } else if travel > 6 {
-                mode = .scroll
+            // 각 손가락이 처음 닿은 곳에서 얼마나, 어느 방향으로 움직였는지 본다.
+            // 서로 반대 방향이면 확대/축소, 같은 방향이면 스크롤.
+            let moves: [CGPoint] = last.compactMap { t, p in
+                guard let s0 = twoStart[t] else { return nil }
+                return CGPoint(x: p.x - s0.x, y: p.y - s0.y)
+            }
+            if moves.count == 2 {
+                let a = moves[0], b = moves[1]
+                let longest = max(hypot(a.x, a.y), hypot(b.x, b.y))
+                if longest > 8 {
+                    let dot = a.x * b.x + a.y * b.y
+                    let spreadNow = twoFingerDistance() - pinchStartDistance
+                    if dot < 0 && abs(spreadNow) > 6 {
+                        mode = .pinch
+                        pinchStartDistance = twoFingerDistance()
+                        pinchLastStep = 0
+                    } else {
+                        mode = .scroll
+                    }
+                }
             }
         }
+        let spread = twoFingerDistance() - pinchStartDistance
 
         switch mode {
         case .scroll:
@@ -156,7 +171,7 @@ final class SurfaceView: UIView {
         threeTotal.x += dx
         threeTotal.y += dy
         if -threeTotal.y > threeFingerDistance && -threeTotal.y > abs(threeTotal.x) {
-            mouse?.pressKey(HID.keyH, mod: HID.modCommand)       // 홈
+            mouse?.pressConsumer(HID.consumerHome)               // 홈 버튼
             haptic.impactOccurred()
             mode = .done
         } else if abs(threeTotal.x) > threeFingerDistance && abs(threeTotal.x) > abs(threeTotal.y) {

@@ -55,6 +55,7 @@ final class HIDMouse: NSObject, ObservableObject {
     private var buttonsDirty = false
     private var keyMod: UInt8 = 0
     private var keyCode: UInt8 = 0
+    private var consumer: UInt16 = 0
 
     // MARK: - 시작 / 정지
 
@@ -102,6 +103,20 @@ final class HIDMouse: NSObject, ObservableObject {
             guard let self = self else { return }
             self.keyMod = 0
             self.keyCode = 0
+            self.buttonsDirty = true
+            self.flush(force: true)
+        }
+    }
+
+    /// 홈 같은 미디어 키(Consumer Control) 한 번 누르고 떼기.
+    func pressConsumer(_ usage: UInt16) {
+        guard keyboardEnabled else { return }
+        consumer = usage
+        buttonsDirty = true
+        flush(force: true)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
+            guard let self = self else { return }
+            self.consumer = 0
             self.buttonsDirty = true
             self.flush(force: true)
         }
@@ -170,7 +185,8 @@ final class HIDMouse: NSObject, ObservableObject {
             var d = Data([buttons, UInt8(bitPattern: x), UInt8(bitPattern: y),
                           UInt8(bitPattern: w), UInt8(bitPattern: pan)])
             if keyboardEnabled {
-                d.append(contentsOf: [keyMod, 0, keyCode, 0, 0, 0, 0, 0])
+                d.append(contentsOf: [keyMod, 0, keyCode, 0, 0, 0, 0, 0,
+                                      UInt8(consumer & 0xFF), UInt8(consumer >> 8)])
             }
             packet = d
         }
@@ -250,9 +266,11 @@ final class HIDMouse: NSObject, ObservableObject {
     private func readValue(_ uuid: CBUUID) -> Data? {
         switch HID.short(uuid) {
         case "2A4A": return HID.hidInformationValue
-        case "2A4B": return keyboardEnabled ? HID.mouseReportMap + HID.keyboardReportMap : HID.mouseReportMap
+        case "2A4B": return keyboardEnabled
+            ? HID.mouseReportMap + HID.keyboardReportMap + HID.consumerReportMap
+            : HID.mouseReportMap
         case "2A4E": return Data([protocolMode])
-        case "2A4D": return Data(repeating: 0, count: keyboardEnabled ? 13 : 5)
+        case "2A4D": return Data(repeating: 0, count: keyboardEnabled ? 15 : 5)
         case "2A33": return Data([0, 0, 0])
         case "2A29": return Data("Trackpad".utf8)
         case "2A24": return Data("TP-01".utf8)
@@ -486,6 +504,23 @@ enum HID {
         0x81, 0x00,       //   Input (Data, Array) keys
         0xC0              // End Collection
     ])
+
+    /// 홈 같은 시스템 키. 키보드 8바이트 뒤에 16비트 usage 하나(2바이트)가 이어진다.
+    static let consumerReportMap = Data([
+        0x05, 0x0C,       // Usage Page (Consumer)
+        0x09, 0x01,       // Usage (Consumer Control)
+        0xA1, 0x01,       // Collection (Application)
+        0x15, 0x00,       //   Logical Minimum (0)
+        0x26, 0xFF, 0x03, //   Logical Maximum (1023)
+        0x19, 0x00,       //   Usage Minimum (0)
+        0x2A, 0xFF, 0x03, //   Usage Maximum (1023)
+        0x75, 0x10,       //   Report Size (16)
+        0x95, 0x01,       //   Report Count (1)
+        0x81, 0x00,       //   Input (Data, Array)
+        0xC0              // End Collection
+    ])
+
+    static let consumerHome: UInt16 = 0x0223   // AC Home
 
     // 키 코드 (HID Usage)
     static let keyH: UInt8 = 0x0B

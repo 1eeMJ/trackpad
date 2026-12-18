@@ -26,7 +26,12 @@ jobs:
           xcode-version: latest-stable
 
       - name: Install XcodeGen
-        run: command -v xcodegen || brew install xcodegen
+        run: |
+          if ! command -v xcodegen >/dev/null; then
+            curl -sSL -o /tmp/xcodegen.zip https://github.com/yonaskolb/XcodeGen/releases/latest/download/xcodegen.zip
+            unzip -q /tmp/xcodegen.zip -d /tmp/xcodegen
+            echo "/tmp/xcodegen/xcodegen/bin" >> "$GITHUB_PATH"
+          fi
 
       - name: Build
         run: bash scripts/build_unsigned_ipa.sh
