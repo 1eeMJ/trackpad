@@ -453,9 +453,9 @@ final class HIDMouse: NSObject, ObservableObject {
             }
             return
         }
-        let width = d.object(forKey: "autoSwitchWidth") as? Double ?? 1500
+        let width = d.object(forKey: "autoSwitchWidth") as? Double ?? 2500
         // 빠르게 밀수록 커서가 더 많이 가는 가속을 대충 흉내 낸다.
-        let accel = 1 + min(abs(dx) / 25, 2)
+        let accel = 1 + min(abs(dx) / 40, 1.5)
         estX += dx * accel / width
         let padIsLeft = d.object(forKey: "padIsLeft") as? Bool ?? true
         let leftHost = padIsLeft ? pad : pc
@@ -464,11 +464,11 @@ final class HIDMouse: NSObject, ObservableObject {
         if estX < 0 {
             overflow += -estX
             estX = 0
-            if cur.id == rightHost.id && overflow > 0.08 { jump(to: leftHost, enterAt: 1) }
+            if cur.id == rightHost.id && overflow > 0.15 { jump(to: leftHost, enterAt: 1) }
         } else if estX > 1 {
             overflow += estX - 1
             estX = 1
-            if cur.id == leftHost.id && overflow > 0.08 { jump(to: rightHost, enterAt: 0) }
+            if cur.id == leftHost.id && overflow > 0.15 { jump(to: rightHost, enterAt: 0) }
         } else if dx != 0 {
             overflow = 0
         }
@@ -617,8 +617,11 @@ final class HIDMouse: NSObject, ObservableObject {
     /// 보내지 못한 보고서를 쌓는다. 같은 특성의 마지막 값만 남기되,
     /// 키 입력은 순서가 중요해서 몇 개까지는 그대로 둔다.
     private func enqueue(_ data: Data, _ ch: CBMutableCharacteristic, _ centrals: [CBCentral]?) {
-        if ch === tpChar, let i = queued.lastIndex(where: { $0.1 === ch }), i == queued.count - 1 {
-            queued[i] = (data, ch, centrals)
+        if ch === tpChar {
+            // 손가락 위치는 최신 것 하나만 의미가 있다. 밀린 옛 위치를 다 버려서
+            // 두 기기에 붙어 있을 때 커서가 늦게 따라오는 걸 막는다.
+            queued.removeAll { $0.1 === tpChar }
+            queued.append((data, ch, centrals))
         } else {
             queued.append((data, ch, centrals))
             if queued.count > 16 { queued.removeFirst(queued.count - 16) }

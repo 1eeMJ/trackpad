@@ -86,6 +86,8 @@ sealed class HelperContext : ApplicationContext
             Visible = true
         };
 
+        tray.ShowBalloonTip(3000, "트랙패드 도우미", "트레이에서 실행 중이에요. 아이콘을 우클릭하면 상태가 보여요.", ToolTipIcon.Info);
+
         watcher = new ClipboardWatcher(OnClipboardChanged);
 
         cursorTimer = new System.Windows.Forms.Timer { Interval = 15 };

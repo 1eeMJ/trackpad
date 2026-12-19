@@ -191,7 +191,7 @@ struct SettingsView: View {
     @AppStorage("autoSwitch") private var autoSwitch: Bool = true
     @AppStorage("clipShare") private var clipShare: Bool = true
     @AppStorage("padIsLeft") private var padIsLeft: Bool = true
-    @AppStorage("autoSwitchWidth") private var autoSwitchWidth: Double = 1500
+    @AppStorage("autoSwitchWidth") private var autoSwitchWidth: Double = 2500
     @AppStorage("host") private var host: String = "ipad"
 
     var body: some View {
@@ -208,7 +208,7 @@ struct SettingsView: View {
                         Toggle("아이패드가 PC 왼쪽에 있음", isOn: $padIsLeft)
                         VStack(alignment: .leading) {
                             Text("화면 폭 추정 \(Int(autoSwitchWidth))")
-                            Slider(value: $autoSwitchWidth, in: 500...4000, step: 100)
+                            Slider(value: $autoSwitchWidth, in: 800...6000, step: 100)
                         }
                         HStack {
                             Text("PC 도우미")
