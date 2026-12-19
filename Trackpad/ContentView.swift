@@ -171,6 +171,7 @@ struct SettingsView: View {
     @AppStorage("padGainY") private var padGainY: Double = 0.8
     @AppStorage("padFlipYiPad") private var padFlipY: Bool = true
     @AppStorage("padFormat") private var padFormat: String = "apple"
+    @State private var editingHost: String = ""
     @AppStorage("autoSwitch") private var autoSwitch: Bool = true
     @AppStorage("padIsLeft") private var padIsLeft: Bool = true
     @AppStorage("autoSwitchWidth") private var autoSwitchWidth: Double = 1500
@@ -203,19 +204,26 @@ struct SettingsView: View {
                             Text("윈도우 겸용 (실험)").tag("unified")
                         }
                         .onChange(of: padFormat) { _ in mouse.padFormatChanged() }
-                        Toggle("아이패드 위아래 뒤집기", isOn: $padFlipY)
-                        VStack(alignment: .leading) {
-                            Text("가로 움직임 \(padGainX, specifier: "%.1f")배")
-                            Slider(value: $padGainX, in: 0.5...4.0, step: 0.1)
-                        }
-                        VStack(alignment: .leading) {
-                            Text("세로 움직임 \(padGainY, specifier: "%.1f")배")
-                            Slider(value: $padGainY, in: 0.3...4.0, step: 0.1)
+                        if mouse.knownHostIDs.isEmpty {
+                            Text("기기가 연결되면 기기마다 감도를 따로 정할 수 있어요.")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        } else {
+                            Picker("설정할 기기", selection: $editingHost) {
+                                ForEach(Array(mouse.knownHostIDs.enumerated()), id: \.element) { i, id in
+                                    Text("\(i + 1) \(mouse.hostName(id))").tag(id)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                            if !editingHost.isEmpty {
+                                HostPadSettings(id: editingHost,
+                                                isWindows: mouse.hostName(editingHost) == "PC")
+                                    .id(editingHost)
+                            }
                         }
                     } header: {
                         Text("트랙패드 모드 감도")
                     } footer: {
-                        Text("패드 형식을 바꾸면 연결한 기기에서 이 아이폰을 지우고 다시 연결해야 합니다. 윈도우 겸용은 윈도우 정밀 터치패드 항목을 더한 형식이라, 잘 되면 아이패드와 PC를 한 형식으로 같이 쓸 수 있습니다. 감도는 다시 연결하지 않아도 바로 적용됩니다. 두 손가락 스크롤 방향만 반대라면 이 스위치 말고 아이패드 설정 > 일반 > 트랙패드 > 자연스러운 스크롤을 바꾸세요. 전체 속도는 아이패드 설정 > 일반 > 트랙패드 > 이동 속도에서도 바꿀 수 있어요.")
+                        Text("패드 형식을 바꾸면 연결한 기기에서 이 아이폰을 지우고 다시 연결해야 합니다. 윈도우 겸용은 윈도우 정밀 터치패드 항목을 더한 형식이라, 잘 되면 아이패드와 PC를 한 형식으로 같이 쓸 수 있습니다. 감도와 뒤집기는 기기마다 따로 저장되고, 다시 연결하지 않아도 바로 적용됩니다. 두 손가락 스크롤 방향만 반대라면 이 스위치 말고 아이패드 설정 > 일반 > 트랙패드 > 자연스러운 스크롤을 바꾸세요. 전체 속도는 아이패드 설정 > 일반 > 트랙패드 > 이동 속도에서도 바꿀 수 있어요.")
                     }
                 }
                 Section("감도") {
@@ -273,8 +281,39 @@ struct SettingsView: View {
                     }
                 }
             }
+            .onAppear {
+                if editingHost.isEmpty || !mouse.knownHostIDs.contains(editingHost) {
+                    editingHost = mouse.activeHost?.id.uuidString ?? mouse.knownHostIDs.first ?? ""
+                }
+            }
             .navigationTitle("설정")
             .navigationBarTitleDisplayMode(.inline)
+        }
+    }
+}
+
+/// 한 기기의 트랙패드 감도·뒤집기 설정
+struct HostPadSettings: View {
+    @AppStorage private var gainX: Double
+    @AppStorage private var gainY: Double
+    @AppStorage private var flipY: Bool
+
+    init(id: String, isWindows: Bool) {
+        _gainX = AppStorage(wrappedValue: HostSettings.gainX(id), HostSettings.key("padGainX", id))
+        _gainY = AppStorage(wrappedValue: HostSettings.gainY(id), HostSettings.key("padGainY", id))
+        _flipY = AppStorage(wrappedValue: HostSettings.flipY(id, isWindows: isWindows),
+                            HostSettings.key("padFlipY", id))
+    }
+
+    var body: some View {
+        Toggle("위아래 뒤집기", isOn: $flipY)
+        VStack(alignment: .leading) {
+            Text("가로 움직임 \(gainX, specifier: "%.1f")배")
+            Slider(value: $gainX, in: 0.5...4.0, step: 0.1)
+        }
+        VStack(alignment: .leading) {
+            Text("세로 움직임 \(gainY, specifier: "%.1f")배")
+            Slider(value: $gainY, in: 0.3...4.0, step: 0.1)
         }
     }
 }

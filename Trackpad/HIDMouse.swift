@@ -315,9 +315,9 @@ final class HIDMouse: NSObject, ObservableObject {
     /// 설정의 가로·세로 배율을 곱해서 넓게 잡아 둔 가상 패드 가운데 기준으로 보낸다.
     func setContact(slot: Int, dx: Double, dy: Double, down: Bool) {
         guard slot >= 0, slot < HID.maxContacts else { return }
-        let d = UserDefaults.standard
-        let gx = d.object(forKey: "padGainX") as? Double ?? 2.5
-        let gy = d.object(forKey: "padGainY") as? Double ?? 0.8
+        let h = activeHost
+        let gx = HostSettings.gainX(h?.id.uuidString)
+        let gy = HostSettings.gainY(h?.id.uuidString)
         let mx = Double(HID.touchpadMaxX), my = Double(HID.touchpadMaxY)
         let cx = UInt16(max(0, min(mx, mx / 2 + dx * gx)))
         let cy = UInt16(max(0, min(my, my / 2 + dy * gy)))
@@ -462,15 +462,10 @@ final class HIDMouse: NSObject, ObservableObject {
         tpDirty = false
 
         // 아이패드는 이 형식에서 위아래를 반대로 읽어서 기본으로 뒤집는다.
-        let flipSetting = UserDefaults.standard.object(forKey: "padFlipYiPad") as? Bool ?? true
         if tpSubscribed, surfaceOn || buttons != 0, let tp = tpChar {
-            if let t = targets, let h = activeHost {
-                send(encodeTouchpad(flip: flipSetting && !h.isWindows), on: tp, to: t)
-            } else if hosts.count == 1, let h = hosts.first {
-                send(encodeTouchpad(flip: flipSetting && !h.isWindows), on: tp, to: nil)
-            } else {
-                send(encodeTouchpad(flip: flipSetting), on: tp, to: nil)
-            }
+            let h = activeHost
+            let flip = HostSettings.flipY(h?.id.uuidString, isWindows: h?.isWindows ?? false)
+            send(encodeTouchpad(flip: flip), on: tp, to: targets)
         }
 
         // 뗀 손가락 정리
@@ -1162,4 +1157,31 @@ enum HID {
     static let keyD: UInt8 = 0x07
     static let modAlt: UInt8 = 0x04
     static let modGUI: UInt8 = 0x08   // 맥·아이패드의 Command, 윈도우의 Win 키
+}
+
+/// 기기별 트랙패드 설정. 기기 ID를 붙인 키로 저장하고, 없으면 예전 공통 값을 쓴다.
+enum HostSettings {
+    static func key(_ name: String, _ id: String?) -> String {
+        id.map { "\(name).\($0)" } ?? name
+    }
+
+    static func gainX(_ id: String?) -> Double {
+        let d = UserDefaults.standard
+        return d.object(forKey: key("padGainX", id)) as? Double
+            ?? d.object(forKey: "padGainX") as? Double ?? 2.5
+    }
+
+    static func gainY(_ id: String?) -> Double {
+        let d = UserDefaults.standard
+        return d.object(forKey: key("padGainY", id)) as? Double
+            ?? d.object(forKey: "padGainY") as? Double ?? 0.8
+    }
+
+    /// 아이패드는 이 형식에서 위아래를 반대로 읽어서 기본으로 뒤집는다. 윈도우는 그대로.
+    static func flipY(_ id: String?, isWindows: Bool) -> Bool {
+        let d = UserDefaults.standard
+        if let v = d.object(forKey: key("padFlipY", id)) as? Bool { return v }
+        if isWindows { return false }
+        return d.object(forKey: "padFlipYiPad") as? Bool ?? true
+    }
 }
