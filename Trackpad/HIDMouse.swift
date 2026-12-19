@@ -316,8 +316,9 @@ final class HIDMouse: NSObject, ObservableObject {
     func setContact(slot: Int, dx: Double, dy: Double, down: Bool) {
         guard slot >= 0, slot < HID.maxContacts else { return }
         let h = activeHost
-        let gx = HostSettings.gainX(h?.id.uuidString)
-        let gy = HostSettings.gainY(h?.id.uuidString)
+        let sp = HostSettings.speed(h?.id.uuidString)
+        let gx = HostSettings.gainX(h?.id.uuidString) * sp
+        let gy = HostSettings.gainY(h?.id.uuidString) * sp
         let mx = Double(HID.touchpadMaxX), my = Double(HID.touchpadMaxY)
         let cx = UInt16(max(0, min(mx, mx / 2 + dx * gx)))
         let cy = UInt16(max(0, min(my, my / 2 + dy * gy)))
@@ -1169,6 +1170,11 @@ enum HID {
 enum HostSettings {
     static func key(_ name: String, _ id: String?) -> String {
         id.map { "\(name).\($0)" } ?? name
+    }
+
+    /// 가로·세로에 함께 곱하는 전체 감도
+    static func speed(_ id: String?) -> Double {
+        UserDefaults.standard.object(forKey: key("padSpeed", id)) as? Double ?? 1.0
     }
 
     static func gainX(_ id: String?) -> Double {

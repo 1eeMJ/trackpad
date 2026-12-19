@@ -311,11 +311,13 @@ struct SettingsView: View {
 
 /// 한 기기의 트랙패드 감도·뒤집기 설정
 struct HostPadSettings: View {
+    @AppStorage private var speed: Double
     @AppStorage private var gainX: Double
     @AppStorage private var gainY: Double
     @AppStorage private var flipY: Bool
 
     init(id: String, isWindows: Bool) {
+        _speed = AppStorage(wrappedValue: HostSettings.speed(id), HostSettings.key("padSpeed", id))
         _gainX = AppStorage(wrappedValue: HostSettings.gainX(id), HostSettings.key("padGainX", id))
         _gainY = AppStorage(wrappedValue: HostSettings.gainY(id), HostSettings.key("padGainY", id))
         _flipY = AppStorage(wrappedValue: HostSettings.flipY(id, isWindows: isWindows),
@@ -323,6 +325,10 @@ struct HostPadSettings: View {
     }
 
     var body: some View {
+        VStack(alignment: .leading) {
+            Text("전체 감도 \(speed, specifier: "%.1f")배")
+            Slider(value: $speed, in: 0.3...3.0, step: 0.1)
+        }
         Toggle("위아래 뒤집기", isOn: $flipY)
         VStack(alignment: .leading) {
             Text("가로 움직임 \(gainX, specifier: "%.1f")배")
