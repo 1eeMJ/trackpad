@@ -347,7 +347,8 @@ final class HIDMouse: NSObject, ObservableObject {
         guard tpDirty || anyContact else { return }
         tpDirty = false
 
-        let flipSetting = UserDefaults.standard.bool(forKey: "padFlipY")
+        // 아이패드는 이 형식에서 위아래를 반대로 읽어서 기본으로 뒤집는다.
+        let flipSetting = UserDefaults.standard.object(forKey: "padFlipYiPad") as? Bool ?? true
         if tpSubscribed, surfaceOn || buttons != 0, let tp = tpChar {
             if let t = targets, let h = activeHost {
                 send(encodeTouchpad(flip: flipSetting && !h.isWindows), on: tp, to: t)
@@ -597,9 +598,6 @@ extension HIDMouse: CBPeripheralManagerDelegate {
     }
 
     func peripheralManager(_ peripheral: CBPeripheralManager, didReceiveRead request: CBATTRequest) {
-        if request.characteristic === hqaChar || request.characteristic === inputModeChar {
-            markWindows(request.central)
-        }
         note("읽기 요청 \(HID.short(request.characteristic.uuid)) offset \(request.offset)")
         guard let full = readValue(request.characteristic) else {
             peripheral.respond(to: request, withResult: .attributeNotFound)

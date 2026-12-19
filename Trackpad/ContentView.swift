@@ -137,7 +137,7 @@ struct SettingsView: View {
     @AppStorage("hapticLevel") private var hapticLevel: Int = 1
     @AppStorage("padGainX") private var padGainX: Double = 2.5
     @AppStorage("padGainY") private var padGainY: Double = 0.8
-    @AppStorage("padFlipY") private var padFlipY: Bool = false
+    @AppStorage("padFlipYiPad") private var padFlipY: Bool = true
     @AppStorage("padFormat") private var padFormat: String = "apple"
     @AppStorage("host") private var host: String = "ipad"
 
@@ -156,7 +156,7 @@ struct SettingsView: View {
                             Text("윈도우 겸용 (실험)").tag("unified")
                         }
                         .onChange(of: padFormat) { _ in mouse.padFormatChanged() }
-                        Toggle("위아래 뒤집기", isOn: $padFlipY)
+                        Toggle("아이패드 위아래 뒤집기", isOn: $padFlipY)
                         VStack(alignment: .leading) {
                             Text("가로 움직임 \(padGainX, specifier: "%.1f")배")
                             Slider(value: $padGainX, in: 0.5...4.0, step: 0.1)
