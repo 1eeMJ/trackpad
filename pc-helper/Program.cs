@@ -54,6 +54,7 @@ sealed class HelperContext : ApplicationContext
     BluetoothLEDevice? device;
     bool connecting;
     byte lastEdge = 255;
+    long lastEdgeSent;
     readonly List<byte> clipIn = new();
     string? lastFromPhone;
     bool suppressClipboard;
@@ -235,8 +236,11 @@ sealed class HelperContext : ApplicationContext
         if (!GetCursorPos(out var p)) return;
         var vs = SystemInformation.VirtualScreen;
         byte edge = p.X <= vs.Left ? (byte)1 : p.X >= vs.Right - 1 ? (byte)2 : (byte)0;
-        if (edge == lastEdge) return;
+        // 응답 없는 쓰기는 가끔 빠질 수 있어서, 끝에 머무는 동안은 0.3초마다 다시 알린다.
+        var now = Environment.TickCount64;
+        if (edge == lastEdge && (edge == 0 || now - lastEdgeSent < 300)) return;
         lastEdge = edge;
+        lastEdgeSent = now;
         _ = Write(new byte[] { 0x01, edge }, false);
     }
 
