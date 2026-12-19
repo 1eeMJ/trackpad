@@ -64,6 +64,26 @@ final class HIDMouse: NSObject, ObservableObject {
         note("\(target.name)(으)로 전환")
     }
 
+    /// + 버튼: 새 기기 연결 대기. 1분 동안 화면에 표시한다.
+    @Published private(set) var waitingForNewHost = false
+    private var waitWork: DispatchWorkItem?
+
+    func waitForNewHost() {
+        start()
+        advertise()
+        waitingForNewHost = true
+        note("새 기기 연결 대기 중. 새 기기에서 Trackpad를 찾아 연결하세요")
+        waitWork?.cancel()
+        let w = DispatchWorkItem { [weak self] in self?.waitingForNewHost = false }
+        waitWork = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 60, execute: w)
+    }
+
+    func cancelWaiting() {
+        waitWork?.cancel()
+        waitingForNewHost = false
+    }
+
     func forgetHosts() {
         knownHostIDs = hosts.map { $0.id.uuidString }
         UserDefaults.standard.set(knownHostIDs, forKey: "knownHosts")
@@ -742,8 +762,14 @@ extension HIDMouse: CBPeripheralManagerDelegate {
             if !hosts.contains(where: { $0.id == central.identifier }) {
                 let h = Host(id: central.identifier, central: central,
                              isWindows: hostNames[central.identifier.uuidString] == "PC")
+                let isNew = !knownHostIDs.contains(h.id.uuidString)
                 hosts.append(h)
                 remember(h)
+                if isNew && waitingForNewHost {
+                    cancelWaiting()
+                    activeHostID = h.id
+                    note("새 기기 연결됨")
+                }
                 if activeHostID == nil { activeHostID = central.identifier }
             }
         }

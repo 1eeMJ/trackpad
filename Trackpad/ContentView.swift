@@ -56,13 +56,26 @@ struct ContentView: View {
                     }
                     if mouse.knownHostIDs.count < 3 {
                         Button {
-                            mouse.start()
+                            mouse.waitForNewHost()
                         } label: {
                             Image(systemName: "plus")
                         }
                         .buttonStyle(.bordered)
                     }
                 }
+            }
+
+            if mouse.waitingForNewHost {
+                HStack(spacing: 8) {
+                    ProgressView()
+                    Text("연결 대기 중 · 새 기기에서 \"Trackpad\"를 찾아 연결하세요")
+                        .font(.footnote)
+                    Spacer()
+                    Button("취소") { mouse.cancelWaiting() }
+                        .font(.footnote)
+                }
+                .padding(10)
+                .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 10))
             }
 
             TouchSurface(mouse: mouse)
