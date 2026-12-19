@@ -2,3 +2,5 @@ build/
 *.xcodeproj/
 DerivedData/
 .DS_Store
+pc-helper/bin/
+pc-helper/obj/

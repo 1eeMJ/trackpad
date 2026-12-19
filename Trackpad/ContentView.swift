@@ -189,6 +189,7 @@ struct SettingsView: View {
     @AppStorage("padFormat") private var padFormat: String = "apple"
     @State private var editingHost: String = ""
     @AppStorage("autoSwitch") private var autoSwitch: Bool = true
+    @AppStorage("clipShare") private var clipShare: Bool = true
     @AppStorage("padIsLeft") private var padIsLeft: Bool = true
     @AppStorage("autoSwitchWidth") private var autoSwitchWidth: Double = 1500
     @AppStorage("host") private var host: String = "ipad"
@@ -209,10 +210,17 @@ struct SettingsView: View {
                             Text("화면 폭 추정 \(Int(autoSwitchWidth))")
                             Slider(value: $autoSwitchWidth, in: 500...4000, step: 100)
                         }
+                        HStack {
+                            Text("PC 도우미")
+                            Spacer()
+                            Text(mouse.helperConnected ? "연결됨" : "없음")
+                                .foregroundStyle(mouse.helperConnected ? .green : .secondary)
+                        }
+                        Toggle("클립보드 공유 (글자)", isOn: $clipShare)
                     } header: {
                         Text("두 기기 전환")
                     } footer: {
-                        Text("아이패드와 PC가 같이 붙어 있고 패드 형식이 윈도우 겸용일 때 동작합니다. 아이폰은 커서 위치를 모르기 때문에 손가락 움직임으로 추정합니다. 끝에 닿기도 전에 넘어가면 값을 올리고, 끝에서 한참 밀어야 넘어가면 내리세요. 위쪽 ⇄ 버튼으로 언제든 직접 바꿀 수 있습니다.")
+                        Text("아이패드와 PC가 같이 붙어 있고 패드 형식이 윈도우 겸용일 때 동작합니다. PC 도우미를 켜 두면 PC 쪽은 실제 커서 위치로 정확히 넘어가고, 아이패드 쪽은 손가락 움직임으로 추정합니다. 클립보드 공유도 PC 도우미가 있어야 동작합니다. 끝에 닿기도 전에 넘어가면 값을 올리고, 끝에서 한참 밀어야 넘어가면 내리세요. 위쪽 ⇄ 버튼으로 언제든 직접 바꿀 수 있습니다.")
                     }
                     Section {
                         Picker("패드 형식", selection: $padFormat) {

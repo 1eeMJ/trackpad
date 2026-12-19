@@ -1,0 +1,38 @@
+name: Build PC helper
+
+on:
+  push:
+    branches: [main]
+    paths: ["pc-helper/**", ".github/workflows/build-pc.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - name: Publish
+        run: >
+          dotnet publish pc-helper/TrackpadHelper.csproj -c Release -r win-x64
+          --self-contained true -p:PublishSingleFile=true
+          -p:IncludeNativeLibrariesForSelfExtract=true
+          -p:EnableCompressionInSingleFile=true
+          -o out
+      - name: Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: helper-${{ github.run_number }}
+          name: PC 도우미 ${{ github.run_number }}
+          prerelease: true
+          files: out/TrackpadHelper.exe
+          body: |
+            윈도우용 트랙패드 도우미입니다. 받아서 실행하면 작업 표시줄 오른쪽 아래 트레이에 아이콘이 생깁니다.
+            - 커서가 PC 화면 끝에 닿으면 아이폰 앱에 알려 아이패드로 넘깁니다.
+            - 클립보드 글자를 아이폰(→ 유니버설 클립보드로 아이패드)과 주고받습니다.
+            서명되지 않은 프로그램이라 처음 실행할 때 SmartScreen 경고가 뜨면 "추가 정보 > 실행"을 누르세요.

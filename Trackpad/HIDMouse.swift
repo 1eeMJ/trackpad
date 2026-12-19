@@ -1,6 +1,7 @@
 import Foundation
 import CoreBluetooth
 import QuartzCore
+import UIKit
 
 /// 아이폰을 블루투스 LE 마우스(HID over GATT)로 광고하는 클래스.
 ///
@@ -35,7 +36,84 @@ final class HIDMouse: NSObject, ObservableObject {
         var name: String { isWindows ? "PC" : "아이패드" }
     }
     @Published private(set) var hosts: [Host] = []
-    @Published private(set) var activeHostID: UUID?
+    @Published private(set) var activeHostID: UUID? {
+        didSet { if oldValue != activeHostID { notifyHelperActive() } }
+    }
+
+    // MARK: - PC 도우미 (윈도우 트레이 프로그램과 주고받는 통로)
+    //
+    // 도우미 → 아이폰 (cmd 쓰기)
+    //   [0x01, edge]            커서가 PC 화면 끝에 닿았는지. 0 없음, 1 왼쪽 끝, 2 오른쪽 끝
+    //   [0x02, flags, utf8...]  PC 클립보드 글자 조각. flags 1 = 처음, 2 = 마지막
+    // 아이폰 → 도우미 (evt 알림)
+    //   [0x01, pcActive]        지금 PC로 보내고 있는지
+    //   [0x02, flags, utf8...]  아이폰 클립보드 글자 조각
+    private var helperCmdChar: CBMutableCharacteristic?
+    private var helperEvtChar: CBMutableCharacteristic?
+    private var helperCentral: CBCentral?
+    @Published private(set) var helperConnected = false
+    private var pcEdge: UInt8 = 0
+    private var edgePush: Double = 0
+    private var clipIn = Data()
+    private var lastFromPC: String?
+    private var lastPasteboardChange = UIPasteboard.general.changeCount
+    private var clipTimer: Timer?
+
+    private func notifyHelperActive() {
+        guard let c = helperCentral, let evt = helperEvtChar else { return }
+        let pcActive: UInt8 = activeHost?.isWindows == true ? 1 : 0
+        send(Data([0x01, pcActive]), on: evt, to: [c])
+    }
+
+    private func handleHelper(_ data: Data, from central: CBCentral) {
+        guard let kind = data.first else { return }
+        switch kind {
+        case 0x01 where data.count >= 2:
+            pcEdge = data[data.startIndex + 1]
+            if pcEdge == 0 { edgePush = 0 }
+        case 0x02 where data.count >= 2:
+            let flags = data[data.startIndex + 1]
+            if flags & 0x01 != 0 { clipIn = Data() }
+            clipIn.append(data.dropFirst(2))
+            if flags & 0x02 != 0, let text = String(data: clipIn, encoding: .utf8) {
+                clipIn = Data()
+                guard UserDefaults.standard.object(forKey: "clipShare") as? Bool ?? true else { return }
+                lastFromPC = text
+                UIPasteboard.general.string = text
+                lastPasteboardChange = UIPasteboard.general.changeCount
+                note("PC 클립보드 받음 (\(text.count)자)")
+            }
+        default:
+            break
+        }
+    }
+
+    /// 아이폰 클립보드가 바뀌었으면(아이패드에서 복사한 것도 유니버설 클립보드로 들어온다) PC로 보낸다.
+    private func checkPasteboard() {
+        guard helperConnected, let c = helperCentral, let evt = helperEvtChar,
+              UserDefaults.standard.object(forKey: "clipShare") as? Bool ?? true,
+              UIApplication.shared.applicationState == .active else { return }
+        let pb = UIPasteboard.general
+        guard pb.changeCount != lastPasteboardChange else { return }
+        lastPasteboardChange = pb.changeCount
+        guard pb.hasStrings, let text = pb.string, text != lastFromPC else { return }
+        let bytes = Data(text.utf8.prefix(20_000))
+        let chunk = 180
+        var i = 0
+        while i < bytes.count || i == 0 {
+            let end = min(i + chunk, bytes.count)
+            var flags: UInt8 = 0
+            if i == 0 { flags |= 0x01 }
+            if end >= bytes.count { flags |= 0x02 }
+            var d = Data([0x02, flags])
+            d.append(bytes.subdata(in: i..<end))
+            send(d, on: evt, to: [c])
+            i = end
+            if bytes.isEmpty { break }
+        }
+        lastFromPC = text
+        note("클립보드를 PC로 보냄 (\(text.count)자)")
+    }
 
     /// 한 번이라도 붙었던 기기 순서 (1, 2, 3번 버튼). 기기 고유 ID를 저장해 둔다.
     @Published private(set) var knownHostIDs: [String] =
@@ -201,6 +279,9 @@ final class HIDMouse: NSObject, ObservableObject {
         if link == nil {
             let l = CADisplayLink(target: self, selector: #selector(tick))
             l.preferredFramesPerSecond = 60
+            clipTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+                self?.checkPasteboard()
+            }
             l.add(to: .main, forMode: .common)
             link = l
         }
@@ -359,6 +440,19 @@ final class HIDMouse: NSObject, ObservableObject {
               let pc = hosts.first(where: { $0.isWindows }),
               let pad = hosts.first(where: { !$0.isWindows }) else { return }
         // 화면 폭 하나를 가로지르는 데 필요한 패드 이동량. 클수록 끝에 닿기 어렵다.
+        let padIsLeftEarly = d.object(forKey: "padIsLeft") as? Bool ?? true
+        // PC 도우미가 있으면 PC 쪽은 추정 대신 실제 커서 위치(끝에 닿았는지)를 쓴다.
+        if helperConnected && cur.isWindows {
+            let towardPad = padIsLeftEarly ? dx < 0 : dx > 0
+            let edgeNeeded: UInt8 = padIsLeftEarly ? 1 : 2
+            if pcEdge == edgeNeeded && towardPad {
+                edgePush += abs(dx)
+                if edgePush > 60 { jump(to: pad, enterAt: padIsLeftEarly ? 1 : 0) }
+            } else if !towardPad && dx != 0 {
+                edgePush = 0
+            }
+            return
+        }
         let width = d.object(forKey: "autoSwitchWidth") as? Double ?? 1500
         // 빠르게 밀수록 커서가 더 많이 가는 가속을 대충 흉내 낸다.
         let accel = 1 + min(abs(dx) / 25, 2)
@@ -386,6 +480,8 @@ final class HIDMouse: NSObject, ObservableObject {
         if activeHost?.id != host.id { switchHost() }
         estX = x
         overflow = 0
+        edgePush = 0
+        pcEdge = 0
         hostJumped &+= 1
     }
 
@@ -521,7 +617,7 @@ final class HIDMouse: NSObject, ObservableObject {
     /// 보내지 못한 보고서를 쌓는다. 같은 특성의 마지막 값만 남기되,
     /// 키 입력은 순서가 중요해서 몇 개까지는 그대로 둔다.
     private func enqueue(_ data: Data, _ ch: CBMutableCharacteristic, _ centrals: [CBCentral]?) {
-        if ch !== kbChar, let i = queued.lastIndex(where: { $0.1 === ch }), i == queued.count - 1 {
+        if ch === tpChar, let i = queued.lastIndex(where: { $0.1 === ch }), i == queued.count - 1 {
             queued[i] = (data, ch, centrals)
         } else {
             queued.append((data, ch, centrals))
@@ -600,7 +696,21 @@ final class HIDMouse: NSObject, ObservableObject {
         let bas = CBMutableService(type: HID.batteryService, primary: true)
         bas.characteristics = [makeChar(HID.batteryLevel, [.read, .notify], [.readable])]
 
-        return [hid, dis, bas]
+        var services = [hid, dis, bas]
+        if touchpadMode {
+            let cmd = makeChar(HID.helperCmd, [.write, .writeWithoutResponse],
+                               [.writeable, .writeEncryptionRequired])
+            let evt = makeChar(HID.helperEvt, [.notify], encRead)
+            helperCmdChar = cmd
+            helperEvtChar = evt
+            let helper = CBMutableService(type: HID.helperService, primary: true)
+            helper.characteristics = [cmd, evt]
+            services.append(helper)
+        } else {
+            helperCmdChar = nil
+            helperEvtChar = nil
+        }
+        return services
     }
 
     private func addNextService() {
@@ -726,6 +836,9 @@ extension HIDMouse: CBPeripheralManagerDelegate {
     }
 
     func peripheralManager(_ peripheral: CBPeripheralManager, didReceiveWrite requests: [CBATTRequest]) {
+        for r in requests where r.characteristic === helperCmdChar {
+            if let v = r.value { handleHelper(v, from: r.central) }
+        }
         for r in requests where r.characteristic === inputModeChar {
             markWindows(r.central)
             if let v = r.value?.first {
@@ -755,6 +868,14 @@ extension HIDMouse: CBPeripheralManagerDelegate {
         if characteristic === reportChar { reportSubscribed = true }
         if characteristic === bootChar { bootSubscribed = true }
         if characteristic === kbChar { kbSubscribed = true }
+        if characteristic === helperEvtChar {
+            helperCentral = central
+            helperConnected = true
+            markWindows(central)
+            note("PC 도우미 연결됨")
+            notifyHelperActive()
+            return
+        }
         if characteristic === tpChar {
             tpSubscribed = true
             if !hosts.contains(where: { $0.id == central.identifier }) {
@@ -781,6 +902,13 @@ extension HIDMouse: CBPeripheralManagerDelegate {
         if characteristic === reportChar { reportSubscribed = false }
         if characteristic === bootChar { bootSubscribed = false }
         if characteristic === kbChar { kbSubscribed = false }
+        if characteristic === helperEvtChar {
+            helperConnected = false
+            helperCentral = nil
+            pcEdge = 0
+            note("PC 도우미 끊김")
+            return
+        }
         if characteristic === tpChar {
             hosts.removeAll { $0.id == central.identifier }
             if activeHostID == central.identifier { activeHostID = hosts.first?.id }
@@ -836,6 +964,11 @@ enum HID {
     static let firmwareRevision = sig("2A26")
     static let pnpID = sig("2A50")
     static let batteryLevel = sig("2A19")
+
+    // PC 도우미용 자체 서비스
+    static let helperService = CBUUID(string: "7A1C0001-5A4E-4F3B-9C2D-6B8E1F2A3C4D")
+    static let helperCmd = CBUUID(string: "7A1C0002-5A4E-4F3B-9C2D-6B8E1F2A3C4D")
+    static let helperEvt = CBUUID(string: "7A1C0003-5A4E-4F3B-9C2D-6B8E1F2A3C4D")
 
     // 광고용 (16비트)
     static let advertisedUUIDs: [CBUUID] = [CBUUID(string: "1812"), CBUUID(string: "180F"), CBUUID(string: "180A")]
