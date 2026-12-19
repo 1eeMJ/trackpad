@@ -190,6 +190,7 @@ struct SettingsView: View {
     @State private var editingHost: String = ""
     @AppStorage("autoSwitch") private var autoSwitch: Bool = true
     @AppStorage("clipShare") private var clipShare: Bool = true
+    @AppStorage("homePointer") private var homePointer: Bool = true
     @AppStorage("padIsLeft") private var padIsLeft: Bool = true
     @AppStorage("autoSwitchWidth") private var autoSwitchWidth: Double = 2500
     @AppStorage("host") private var host: String = "ipad"
@@ -206,6 +207,7 @@ struct SettingsView: View {
                     Section {
                         Toggle("화면 끝에서 자동 전환", isOn: $autoSwitch)
                         Toggle("아이패드가 PC 왼쪽에 있음", isOn: $padIsLeft)
+                        Toggle("넘어갈 때 아이패드 커서를 끝으로 붙이기", isOn: $homePointer)
                         VStack(alignment: .leading) {
                             Text("화면 폭 추정 \(Int(autoSwitchWidth))")
                             Slider(value: $autoSwitchWidth, in: 800...6000, step: 100)

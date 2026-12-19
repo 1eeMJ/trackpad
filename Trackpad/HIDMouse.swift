@@ -474,10 +474,41 @@ final class HIDMouse: NSObject, ObservableObject {
         }
     }
 
+    /// 화면 끝으로 커서를 보내는 가짜 손가락 프레임들 (한 프레임 = 손가락 배열)
+    private var homingFrames: [[Contact?]] = []
+
+    /// 아이패드는 절대 위치를 받지 않아서 커서를 원하는 곳에 바로 둘 수 없다.
+    /// 대신 가짜 손가락으로 빠르게 두 번 휙 밀어 커서를 화면 끝에 붙인다.
+    /// 그러면 커서가 정말 그 끝에 있으니 추정도 그 자리에서 정확하게 시작한다.
+    private func homePointer(toRight: Bool) {
+        var frames: [[Contact?]] = []
+        let empty: [Contact?] = Array(repeating: nil, count: HID.maxContacts)
+        let y = UInt16(HID.touchpadMaxY / 2)
+        for _ in 0..<2 {
+            for step in 0...8 {
+                let t = Double(step) / 8
+                let xv = toRight ? 300 + t * 1400 : 1700 - t * 1400
+                var f = empty
+                f[0] = Contact(x: UInt16(xv), y: y, down: true, reported: true)
+                frames.append(f)
+            }
+            var lift = empty
+            lift[0] = Contact(x: toRight ? 1700 : 300, y: y, down: false, reported: true)
+            frames.append(lift)
+            frames.append(empty)
+            frames.append(empty)
+        }
+        homingFrames = frames
+        tpDirty = true
+    }
+
     private func jump(to host: Host, enterAt x: Double) {
         guard host.id != activeHost?.id else { return }
         switchHost()
         if activeHost?.id != host.id { switchHost() }
+        if !host.isWindows && UserDefaults.standard.object(forKey: "homePointer") as? Bool ?? true {
+            homePointer(toRight: x >= 0.5)
+        }
         estX = x
         overflow = 0
         edgePush = 0
@@ -560,6 +591,18 @@ final class HIDMouse: NSObject, ObservableObject {
         guard tpDirty || anyContact else { return }
         tpDirty = false
 
+        // 커서를 화면 끝으로 보내는 가짜 손가락이 남아 있으면 그걸 먼저 보내고, 진짜 손가락은 쉰다.
+        if !homingFrames.isEmpty, tpSubscribed, let tp = tpChar {
+            let frame = homingFrames.removeFirst()
+            send(encodeTouchpad(flip: false, contacts: frame), on: tp, to: targets)
+            if !homingFrames.isEmpty { tpDirty = true }
+            // 가짜 손가락이 끝나면 지금 닿아 있는 진짜 손가락은 새로 닿은 것처럼 다시 시작한다.
+            if homingFrames.isEmpty {
+                for i in 0..<HID.maxContacts { contacts[i]?.reported = false }
+            }
+            return
+        }
+
         // 아이패드는 이 형식에서 위아래를 반대로 읽어서 기본으로 뒤집는다.
         if tpSubscribed, surfaceOn || buttons != 0, let tp = tpChar {
             let h = activeHost
@@ -583,6 +626,10 @@ final class HIDMouse: NSObject, ObservableObject {
 
     /// 지금 손가락 상태를 보고서 바이트로. flip이면 위아래를 뒤집는다.
     private func encodeTouchpad(flip: Bool) -> Data {
+        encodeTouchpad(flip: flip, contacts: contacts)
+    }
+
+    private func encodeTouchpad(flip: Bool, contacts: [Contact?]) -> Data {
         let scan = UInt16(truncatingIfNeeded: Int(CACurrentMediaTime() * 10_000))
         var d = Data([UInt8(scan & 0xFF), UInt8(scan >> 8), buttons & 0x03])
         // 겸용 형식은 윈도우가 앞에서부터 contact count개만 읽으므로 닿은 손가락을 앞으로 모은다.
