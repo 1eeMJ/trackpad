@@ -256,10 +256,13 @@ final class HIDMouse: NSObject, ObservableObject {
         let gy = d.object(forKey: "padGainY") as? Double ?? 0.8
         let mx = Double(HID.touchpadMaxX), my = Double(HID.touchpadMaxY)
         let cx = UInt16(max(0, min(mx, mx / 2 + dx * gx)))
-        let fy: Double = d.bool(forKey: "padFlipY") ? -1 : 1
-        let cy = UInt16(max(0, min(my, my / 2 + dy * gy * fy)))
+        let cy = UInt16(max(0, min(my, my / 2 + dy * gy)))
         if down {
             if var c = contacts[slot] {
+                // 한 손가락으로 커서를 움직일 때만 커서 위치를 추정한다.
+                if contacts.filter({ $0 != nil }).count == 1 {
+                    trackCursor(dx: Double(Int(cx) - Int(c.x)))
+                }
                 c.x = cx; c.y = cy
                 contacts[slot] = c
             } else {
@@ -276,6 +279,53 @@ final class HIDMouse: NSObject, ObservableObject {
         }
         tpDirty = true
     }
+
+    // MARK: - 화면 끝 자동 전환 (커서 위치 추정)
+
+    /// 지금 기기 화면에서 커서가 있을 것 같은 가로 위치. 0 = 왼쪽 끝, 1 = 오른쪽 끝.
+    private var estX: Double = 0.5
+    /// 끝에 닿은 뒤 더 밀어붙인 양 (화면 폭 비율)
+    private var overflow: Double = 0
+
+    private func trackCursor(dx: Double) {
+        let d = UserDefaults.standard
+        guard hosts.count == 2, d.object(forKey: "autoSwitch") as? Bool ?? true,
+              let cur = activeHost,
+              let pc = hosts.first(where: { $0.isWindows }),
+              let pad = hosts.first(where: { !$0.isWindows }) else { return }
+        // 화면 폭 하나를 가로지르는 데 필요한 패드 이동량. 클수록 끝에 닿기 어렵다.
+        let width = d.object(forKey: "autoSwitchWidth") as? Double ?? 1500
+        // 빠르게 밀수록 커서가 더 많이 가는 가속을 대충 흉내 낸다.
+        let accel = 1 + min(abs(dx) / 25, 2)
+        estX += dx * accel / width
+        let padIsLeft = d.object(forKey: "padIsLeft") as? Bool ?? true
+        let leftHost = padIsLeft ? pad : pc
+        let rightHost = padIsLeft ? pc : pad
+
+        if estX < 0 {
+            overflow += -estX
+            estX = 0
+            if cur.id == rightHost.id && overflow > 0.08 { jump(to: leftHost, enterAt: 1) }
+        } else if estX > 1 {
+            overflow += estX - 1
+            estX = 1
+            if cur.id == leftHost.id && overflow > 0.08 { jump(to: rightHost, enterAt: 0) }
+        } else if dx != 0 {
+            overflow = 0
+        }
+    }
+
+    private func jump(to host: Host, enterAt x: Double) {
+        guard host.id != activeHost?.id else { return }
+        switchHost()
+        if activeHost?.id != host.id { switchHost() }
+        estX = x
+        overflow = 0
+        hostJumped &+= 1
+    }
+
+    /// 자동 전환이 일어날 때마다 1씩 오른다 (화면에서 진동 주려고).
+    @Published private(set) var hostJumped = 0
 
     func setButton(_ mask: UInt8, down: Bool) {
         if down { buttons |= mask } else { buttons &= ~mask }

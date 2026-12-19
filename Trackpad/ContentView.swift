@@ -82,6 +82,9 @@ struct ContentView: View {
         .onChange(of: keyboardEnabled) { on in mouse.setKeyboardEnabled(on) }
         .onChange(of: touchpadMode) { on in mouse.setTouchpadMode(on) }
         .onChange(of: showSettings) { open in IdleDimmer.shared.paused = open }
+        .onChange(of: mouse.hostJumped) { _ in
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        }
         .onChange(of: dimWhenIdle) { on in IdleDimmer.shared.enabled = on }
         .sheet(isPresented: $showSettings) {
             SettingsView(sensitivity: $sensitivity,
@@ -139,6 +142,9 @@ struct SettingsView: View {
     @AppStorage("padGainY") private var padGainY: Double = 0.8
     @AppStorage("padFlipYiPad") private var padFlipY: Bool = true
     @AppStorage("padFormat") private var padFormat: String = "apple"
+    @AppStorage("autoSwitch") private var autoSwitch: Bool = true
+    @AppStorage("padIsLeft") private var padIsLeft: Bool = true
+    @AppStorage("autoSwitchWidth") private var autoSwitchWidth: Double = 1500
     @AppStorage("host") private var host: String = "ipad"
 
     var body: some View {
@@ -150,6 +156,18 @@ struct SettingsView: View {
                     Text("마우스 대신 트랙패드 달린 키보드로 붙어서 손가락 위치를 그대로 보냅니다. 핀치, 세 손가락 홈, 앱 전환 같은 제스처를 아이패드가 직접 처리합니다. 켜고 끈 뒤에는 아이패드에서 기기를 지우고 다시 연결하세요. 아이패드 설정 > 일반 > 트랙패드에서 \"탭하여 클릭\"을 켜야 탭이 클릭이 됩니다. 아래 감도와 단축키 설정은 이 모드에서 쓰지 않습니다.")
                 }
                 if touchpadMode {
+                    Section {
+                        Toggle("화면 끝에서 자동 전환", isOn: $autoSwitch)
+                        Toggle("아이패드가 PC 왼쪽에 있음", isOn: $padIsLeft)
+                        VStack(alignment: .leading) {
+                            Text("화면 폭 추정 \(Int(autoSwitchWidth))")
+                            Slider(value: $autoSwitchWidth, in: 500...4000, step: 100)
+                        }
+                    } header: {
+                        Text("두 기기 전환")
+                    } footer: {
+                        Text("아이패드와 PC가 같이 붙어 있고 패드 형식이 윈도우 겸용일 때 동작합니다. 아이폰은 커서 위치를 모르기 때문에 손가락 움직임으로 추정합니다. 끝에 닿기도 전에 넘어가면 값을 올리고, 끝에서 한참 밀어야 넘어가면 내리세요. 위쪽 ⇄ 버튼으로 언제든 직접 바꿀 수 있습니다.")
+                    }
                     Section {
                         Picker("패드 형식", selection: $padFormat) {
                             Text("아이패드 전용").tag("apple")
