@@ -22,17 +22,6 @@ struct ContentView: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                 Spacer()
-                if touchpadMode && mouse.hosts.count > 1 {
-                    Button {
-                        mouse.switchHost()
-                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                    } label: {
-                        Label(mouse.activeHost?.name ?? "", systemImage: "arrow.left.arrow.right")
-                            .font(.subheadline.bold())
-                    }
-                    .buttonStyle(.bordered)
-                    .padding(.trailing, 8)
-                }
                 if touchpadMode {
                     Button {
                         mouse.pressConsumer(HID.consumerKeyboardToggle)
@@ -48,6 +37,33 @@ struct ContentView: View {
                 }
             }
             .padding(.horizontal, 4)
+
+            if touchpadMode {
+                HStack(spacing: 8) {
+                    ForEach(Array(mouse.knownHostIDs.enumerated()), id: \.element) { i, id in
+                        let active = mouse.activeHost?.id.uuidString == id
+                        Button {
+                            mouse.selectHost(id)
+                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        } label: {
+                            Text("\(i + 1) \(mouse.hostName(id))")
+                                .font(.subheadline.bold())
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(active ? .accentColor : .gray)
+                        .opacity(mouse.isConnected(id) ? 1 : 0.4)
+                    }
+                    if mouse.knownHostIDs.count < 3 {
+                        Button {
+                            mouse.start()
+                        } label: {
+                            Image(systemName: "plus")
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                }
+            }
 
             TouchSurface(mouse: mouse)
                 .overlay(alignment: .bottom) {
@@ -233,6 +249,7 @@ struct SettingsView: View {
                 }
                 Section("다시 연결") {
                     Button("광고 다시 시작") { mouse.start() }
+                    Button("번호 버튼 정리 (지금 연결된 기기만 남기기)") { mouse.forgetHosts() }
                     Text("다른 기기로 옮기거나 연결이 꼬였다면 아이패드에서 설정 > 손쉬운 사용 > 터치 > AssistiveTouch > 기기에서 이 아이폰을 지운 뒤 다시 연결하세요.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)

@@ -37,6 +37,49 @@ final class HIDMouse: NSObject, ObservableObject {
     @Published private(set) var hosts: [Host] = []
     @Published private(set) var activeHostID: UUID?
 
+    /// 한 번이라도 붙었던 기기 순서 (1, 2, 3번 버튼). 기기 고유 ID를 저장해 둔다.
+    @Published private(set) var knownHostIDs: [String] =
+        UserDefaults.standard.stringArray(forKey: "knownHosts") ?? []
+    private var hostNames: [String: String] =
+        UserDefaults.standard.dictionary(forKey: "hostNames") as? [String: String] ?? [:]
+
+    func hostName(_ id: String) -> String {
+        hosts.first { $0.id.uuidString == id }?.name ?? hostNames[id] ?? "기기"
+    }
+
+    func isConnected(_ id: String) -> Bool {
+        hosts.contains { $0.id.uuidString == id }
+    }
+
+    /// 번호 버튼으로 기기를 고른다.
+    func selectHost(_ id: String) {
+        guard let target = hosts.first(where: { $0.id.uuidString == id }),
+              target.id != activeHost?.id else { return }
+        if let cur = activeHost, let tp = tpChar {
+            send(Data(repeating: 0, count: HID.touchpadReportLength + (unifiedPad ? 1 : 0)), on: tp, to: [cur.central])
+        }
+        activeHostID = target.id
+        estX = 0.5
+        overflow = 0
+        note("\(target.name)(으)로 전환")
+    }
+
+    func forgetHosts() {
+        knownHostIDs = hosts.map { $0.id.uuidString }
+        UserDefaults.standard.set(knownHostIDs, forKey: "knownHosts")
+    }
+
+    private func remember(_ h: Host) {
+        let id = h.id.uuidString
+        if !knownHostIDs.contains(id) {
+            knownHostIDs.append(id)
+            if knownHostIDs.count > 3 { knownHostIDs.removeFirst(knownHostIDs.count - 3) }
+            UserDefaults.standard.set(knownHostIDs, forKey: "knownHosts")
+        }
+        hostNames[id] = h.name
+        UserDefaults.standard.set(hostNames, forKey: "hostNames")
+    }
+
     var activeHost: Host? {
         hosts.first { $0.id == activeHostID } ?? hosts.first
     }
@@ -56,6 +99,7 @@ final class HIDMouse: NSObject, ObservableObject {
     private func markWindows(_ central: CBCentral) {
         guard let i = hosts.firstIndex(where: { $0.id == central.identifier }), !hosts[i].isWindows else { return }
         hosts[i].isWindows = true
+        remember(hosts[i])
         note("이 기기는 윈도우로 확인됨")
     }
 
@@ -696,7 +740,10 @@ extension HIDMouse: CBPeripheralManagerDelegate {
         if characteristic === tpChar {
             tpSubscribed = true
             if !hosts.contains(where: { $0.id == central.identifier }) {
-                hosts.append(Host(id: central.identifier, central: central, isWindows: false))
+                let h = Host(id: central.identifier, central: central,
+                             isWindows: hostNames[central.identifier.uuidString] == "PC")
+                hosts.append(h)
+                remember(h)
                 if activeHostID == nil { activeHostID = central.identifier }
             }
         }
