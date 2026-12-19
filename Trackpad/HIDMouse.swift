@@ -452,7 +452,9 @@ final class HIDMouse: NSObject, ObservableObject {
         if keyDirty {
             keyDirty = false
             if kbSubscribed, let kb = kbChar {
-                let osk: UInt8 = consumer == HID.consumerKeyboardToggle ? 1 : 0
+                let osk: UInt8 = consumer == HID.consumerKeyboardToggle ? 0x01
+                    : consumer == HID.consumerVolumeUp ? 0x02
+                    : consumer == HID.consumerVolumeDown ? 0x04 : 0
                 send(Data([keyMod, 0, keyCode, 0, 0, 0, 0, 0, osk]), on: kb, to: targets)
             }
         }
@@ -1036,9 +1038,11 @@ enum HID {
 
     /// 화면 키보드 켜고 끄기 (AL Keyboard Layout, 애플 가이드 표 14-3)
     static let consumerKeyboardToggle: UInt16 = 0x01AE
+    static let consumerVolumeUp: UInt16 = 0x00E9
+    static let consumerVolumeDown: UInt16 = 0x00EA
 
     /// Report ID 1을 붙인 키보드. 가이드는 모든 보고서에 Report ID를 요구한다.
-    /// 끝에 화면 키보드 토글 1비트 + 패딩 7비트를 붙여 9바이트가 된다.
+    /// 끝에 화면 키보드 토글·볼륨 업·볼륨 다운 3비트 + 패딩 5비트를 붙여 9바이트가 된다.
     static let keyboardReportMapWithID: Data = {
         var d = keyboardReportMap
         d.insert(contentsOf: [0x85, 0x01], at: 6)   // Collection(Application) 바로 뒤
@@ -1048,10 +1052,12 @@ enum HID {
             0x15, 0x00,       //   Logical Minimum (0)
             0x25, 0x01,       //   Logical Maximum (1)
             0x0A, 0xAE, 0x01, //   Usage (AL Keyboard Layout) 화면 키보드 토글
+            0x09, 0xE9,       //   Usage (Volume Increment)
+            0x09, 0xEA,       //   Usage (Volume Decrement)
             0x75, 0x01,       //   Report Size (1)
-            0x95, 0x01,       //   Report Count (1)
+            0x95, 0x03,       //   Report Count (3)
             0x81, 0x02,       //   Input (Data, Var, Abs)
-            0x95, 0x07,       //   Report Count (7)
+            0x95, 0x05,       //   Report Count (5)
             0x81, 0x03,       //   Input (Const) padding
             0xC0              // End Collection
         ])

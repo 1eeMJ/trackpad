@@ -10,6 +10,7 @@ struct ContentView: View {
     @AppStorage("dimWhenIdle") private var dimWhenIdle: Bool = true
     @AppStorage("globeRemapped") private var globeRemapped: Bool = false
     @AppStorage("touchpadMode") private var touchpadMode: Bool = false
+    @AppStorage("volumeStrip") private var volumeStrip: Bool = true
     @State private var showSettings = false
 
     var body: some View {
@@ -79,6 +80,20 @@ struct ContentView: View {
             }
 
             TouchSurface(mouse: mouse)
+                .overlay(alignment: .trailing) {
+                    if touchpadMode && volumeStrip {
+                        VStack(spacing: 6) {
+                            Image(systemName: "speaker.wave.2.fill")
+                            Capsule().frame(width: 3)
+                            Image(systemName: "speaker.fill")
+                        }
+                        .font(.caption2)
+                        .foregroundStyle(.white.opacity(0.25))
+                        .padding(.vertical, 24)
+                        .frame(width: 28)
+                        .allowsHitTesting(false)
+                    }
+                }
                 .overlay(alignment: .bottom) {
                     Text(touchpadMode
                          ? "트랙패드 모드 · 아이패드 트랙패드 제스처를 그대로 쓰세요\n가만히 누르고 있으면 꾹 누른 것처럼 클릭"
@@ -167,6 +182,7 @@ struct SettingsView: View {
     @Binding var globeRemapped: Bool
     @Binding var touchpadMode: Bool
     @AppStorage("hapticLevel") private var hapticLevel: Int = 1
+    @AppStorage("volumeStrip") private var volumeStrip: Bool = true
     @AppStorage("padGainX") private var padGainX: Double = 2.5
     @AppStorage("padGainY") private var padGainY: Double = 0.8
     @AppStorage("padFlipYiPad") private var padFlipY: Bool = true
@@ -240,6 +256,7 @@ struct SettingsView: View {
                 Section("화면") {
                     Toggle("클릭·우클릭 버튼 보이기", isOn: $showClickButtons)
                     Toggle("20초 동안 안 쓰면 화면 어둡게", isOn: $dimWhenIdle)
+                    Toggle("오른쪽 끝 볼륨 막대 (트랙패드 모드)", isOn: $volumeStrip)
                     Picker("진동", selection: $hapticLevel) {
                         Text("끔").tag(0)
                         Text("약").tag(1)

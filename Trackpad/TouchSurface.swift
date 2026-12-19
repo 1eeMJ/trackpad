@@ -114,7 +114,26 @@ final class SurfaceView: UIView {
                           down: down)
     }
 
+    // 오른쪽 끝 볼륨 막대
+    private var volumeTouch: UITouch?
+    private var volumeLastY: CGFloat = 0
+    private let volumeStripWidth: CGFloat = 28
+    private let volumeStep: CGFloat = 22
+
+    private var volumeStripOn: Bool {
+        UserDefaults.standard.object(forKey: "volumeStrip") as? Bool ?? true
+    }
+
     private func rawBegan(_ touches: Set<UITouch>) {
+        var touches = touches
+        // 손가락이 하나도 없을 때 오른쪽 끝에서 시작한 터치는 볼륨 막대로 쓴다.
+        if volumeStripOn, slots.isEmpty, volumeTouch == nil, touches.count == 1,
+           let t = touches.first, t.location(in: self).x > bounds.maxX - volumeStripWidth {
+            volumeTouch = t
+            volumeLastY = t.location(in: self).y
+            return
+        }
+        if let v = volumeTouch { touches.remove(v) }
         let fresh = slots.isEmpty
         for t in touches {
             let used = Set(slots.values)
@@ -142,7 +161,20 @@ final class SurfaceView: UIView {
     }
 
     private func rawMovedTouches(_ touches: Set<UITouch>) {
-        for t in touches {
+        if let v = volumeTouch, touches.contains(v) {
+            let y = v.location(in: self).y
+            while volumeLastY - y >= volumeStep {
+                volumeLastY -= volumeStep
+                mouse?.pressConsumer(HID.consumerVolumeUp)
+                buzz()
+            }
+            while y - volumeLastY >= volumeStep {
+                volumeLastY += volumeStep
+                mouse?.pressConsumer(HID.consumerVolumeDown)
+                buzz()
+            }
+        }
+        for t in touches where t !== volumeTouch {
             if let s0 = rawStart[t] {
                 let p = t.location(in: self)
                 if hypot(p.x - s0.x, p.y - s0.y) > tapMaxTravel { rawMoved = true }
@@ -152,7 +184,8 @@ final class SurfaceView: UIView {
     }
 
     private func rawEnded(_ touches: Set<UITouch>) {
-        for t in touches {
+        if let v = volumeTouch, touches.contains(v) { volumeTouch = nil }
+        for t in touches where slots[t] != nil {
             sendRaw(t, down: false)
             slots[t] = nil
             rawStart[t] = nil
