@@ -37,7 +37,12 @@ final class HIDMouse: NSObject, ObservableObject {
     }
     @Published private(set) var hosts: [Host] = []
     @Published private(set) var activeHostID: UUID? {
-        didSet { if oldValue != activeHostID { notifyHelperActive() } }
+        didSet {
+            if oldValue != activeHostID {
+                notifyHelperActive()
+                if activeHost?.isWindows == false { republishClip(final: true) }
+            }
+        }
     }
 
     // MARK: - PC 도우미 (윈도우 트레이 프로그램과 주고받는 통로)
@@ -58,6 +63,36 @@ final class HIDMouse: NSObject, ObservableObject {
     private var lastFromPC: String?
     private var lastPasteboardChange = UIPasteboard.general.changeCount
     private var clipTimer: Timer?
+    /// PC에서 받은 글자. 아이폰을 한동안 안 만지면 iOS가 유니버설 클립보드로 안 내보내서,
+    /// 다음에 화면을 만질 때와 아이패드로 넘어갈 때 한 번 더 써 준다.
+    private var pendingClip: String?
+    private var pendingClipAt = Date.distantPast
+    private var pendingClipNoted = false
+    private var lastRepublish = Date.distantPast
+
+    private func republishClip(final: Bool) {
+        guard let text = pendingClip else { return }
+        // 그 사이 다른 걸 복사했거나 너무 오래됐으면 덮어쓰지 않는다
+        if UIPasteboard.general.changeCount != lastPasteboardChange
+            || Date().timeIntervalSince(pendingClipAt) > 600 {
+            pendingClip = nil
+            return
+        }
+        UIPasteboard.general.string = text
+        lastPasteboardChange = UIPasteboard.general.changeCount
+        if final { pendingClip = nil }
+    }
+
+    /// 화면을 만질 때마다 불린다.
+    func userTouched() {
+        guard pendingClip != nil, Date().timeIntervalSince(lastRepublish) > 20 else { return }
+        lastRepublish = Date()
+        republishClip(final: false)
+        if pendingClip != nil, !pendingClipNoted {
+            pendingClipNoted = true
+            note("PC 글자를 아이패드 쪽으로 다시 내보냄")
+        }
+    }
 
     private func notifyHelperActive() {
         guard let c = helperCentral, let evt = helperEvtChar else { return }
@@ -81,6 +116,10 @@ final class HIDMouse: NSObject, ObservableObject {
                 lastFromPC = text
                 UIPasteboard.general.string = text
                 lastPasteboardChange = UIPasteboard.general.changeCount
+                pendingClip = text
+                pendingClipAt = Date()
+                pendingClipNoted = false
+                lastRepublish = Date()
                 note("PC 클립보드 받음 (\(text.count)자)")
             }
         default:

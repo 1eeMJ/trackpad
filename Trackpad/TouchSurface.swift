@@ -200,6 +200,7 @@ final class SurfaceView: UIView {
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         IdleDimmer.shared.wake()
+        mouse.userTouched()
         if rawMode { rawBegan(touches); return }
         let freshGesture = last.isEmpty
         if freshGesture {
