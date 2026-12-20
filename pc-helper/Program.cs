@@ -10,6 +10,7 @@
 //   evt (아이폰 → PC): [0x01, pcActive]
 //                      [0x02, flags, utf8...]
 //                      [0x03, key]  1 = 볼륨 업, 2 = 볼륨 다운, 3 = 음소거
+//                      [0x04, 0]    커서 크게 ↔ 원래대로
 
 using System.Runtime.InteropServices;
 using System.Text;
@@ -75,11 +76,14 @@ sealed class HelperContext : ApplicationContext
             SetStartup(!startup.Checked);
             startup.Checked = IsStartupEnabled();
         };
+        var bigCursor = new ToolStripMenuItem("커서 크게 ↔ 원래대로  (Ctrl+Alt+M)");
+        bigCursor.Click += (_, _) => ToggleCursorSize();
         var quit = new ToolStripMenuItem("종료");
         quit.Click += (_, _) => ExitThread();
         var menu = new ContextMenuStrip();
         menu.Items.Add(statusItem);
         menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add(bigCursor);
         menu.Items.Add(startup);
         menu.Items.Add(quit);
 
@@ -93,7 +97,7 @@ sealed class HelperContext : ApplicationContext
 
         tray.ShowBalloonTip(3000, "트랙패드 도우미", "트레이에서 실행 중이에요. 아이콘을 우클릭하면 상태가 보여요.", ToolTipIcon.Info);
 
-        watcher = new ClipboardWatcher(OnClipboardChanged);
+        watcher = new ClipboardWatcher(OnClipboardChanged, ToggleCursorSize);
 
         cursorTimer = new System.Windows.Forms.Timer { Interval = 15 };
         cursorTimer.Tick += (_, _) => CheckCursor();
@@ -327,6 +331,9 @@ sealed class HelperContext : ApplicationContext
                     catch { suppressClipboard = false; }
                 }
                 break;
+            case 0x04:
+                ToggleCursorSize();
+                break;
             case 0x03:
                 byte vk = data[1] switch { 1 => 0xAF, 2 => 0xAE, 3 => 0xAD, _ => (byte)0 };
                 if (vk != 0)
@@ -337,6 +344,37 @@ sealed class HelperContext : ApplicationContext
                 break;
         }
     }
+
+    // MARK: 커서 크기 (설정 > 접근성 > 마우스 포인터 크기와 같은 값. 32가 기본, 16씩 커진다)
+
+    const int NormalCursor = 32;
+    const int BigCursor = 128;
+    const string CursorsKey = @"Control Panel\Cursors";
+
+    void ToggleCursorSize()
+    {
+        int now = NormalCursor;
+        try
+        {
+            using var k = Registry.CurrentUser.OpenSubKey(CursorsKey);
+            if (k?.GetValue("CursorBaseSize") is int v) now = v;
+        }
+        catch { }
+        int next = now > NormalCursor ? NormalCursor : BigCursor;
+        // SPI_SETCURSORBASESIZE(0x2029): 윈도우 설정 앱이 쓰는 것과 같은 호출
+        SystemParametersInfo(0x2029, 0, (IntPtr)next, 0x01 | 0x02);
+        try
+        {
+            using var k = Registry.CurrentUser.CreateSubKey(CursorsKey);
+            k.SetValue("CursorBaseSize", next, RegistryValueKind.DWord);
+            using var a = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Accessibility");
+            a.SetValue("CursorSize", (next - NormalCursor) / 16 + 1, RegistryValueKind.DWord);
+        }
+        catch { }
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    static extern bool SystemParametersInfo(uint action, uint param, IntPtr vparam, uint winIni);
 
     [DllImport("user32.dll")]
     static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
@@ -408,7 +446,15 @@ sealed class HelperContext : ApplicationContext
 sealed class ClipboardWatcher : NativeWindow, IDisposable
 {
     const int WM_CLIPBOARDUPDATE = 0x031D;
+    const int WM_HOTKEY = 0x0312;
     readonly Action onChange;
+    readonly Action onHotkey;
+
+    [DllImport("user32.dll", SetLastError = true)]
+    static extern bool RegisterHotKey(IntPtr hwnd, int id, uint mods, uint vk);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    static extern bool UnregisterHotKey(IntPtr hwnd, int id);
 
     [DllImport("user32.dll", SetLastError = true)]
     static extern bool AddClipboardFormatListener(IntPtr hwnd);
@@ -416,21 +462,26 @@ sealed class ClipboardWatcher : NativeWindow, IDisposable
     [DllImport("user32.dll", SetLastError = true)]
     static extern bool RemoveClipboardFormatListener(IntPtr hwnd);
 
-    public ClipboardWatcher(Action onChange)
+    public ClipboardWatcher(Action onChange, Action onHotkey)
     {
         this.onChange = onChange;
+        this.onHotkey = onHotkey;
         CreateHandle(new CreateParams());
         AddClipboardFormatListener(Handle);
+        // Ctrl+Alt+M: 커서 크게 ↔ 원래대로 (MOD_ALT 1 | MOD_CONTROL 2 | MOD_NOREPEAT 0x4000)
+        RegisterHotKey(Handle, 1, 0x0001 | 0x0002 | 0x4000, (uint)'M');
     }
 
     protected override void WndProc(ref Message m)
     {
         if (m.Msg == WM_CLIPBOARDUPDATE) onChange();
+        else if (m.Msg == WM_HOTKEY) onHotkey();
         base.WndProc(ref m);
     }
 
     public void Dispose()
     {
+        UnregisterHotKey(Handle, 1);
         RemoveClipboardFormatListener(Handle);
         DestroyHandle();
     }

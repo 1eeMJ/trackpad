@@ -94,6 +94,12 @@ final class HIDMouse: NSObject, ObservableObject {
         }
     }
 
+    /// PC 커서를 크게 ↔ 원래대로 (PC 도우미가 바꾼다)
+    func togglePCBigCursor() {
+        guard let c = helperCentral, let evt = helperEvtChar else { return }
+        send(Data([0x04, 0]), on: evt, to: [c])
+    }
+
     private func notifyHelperActive() {
         guard let c = helperCentral, let evt = helperEvtChar else { return }
         let pcActive: UInt8 = activeHost?.isWindows == true ? 1 : 0

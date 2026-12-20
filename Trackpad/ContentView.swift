@@ -23,6 +23,14 @@ struct ContentView: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                 Spacer()
+                if mouse.helperConnected {
+                    Button {
+                        mouse.togglePCBigCursor()
+                    } label: {
+                        Image(systemName: "cursorarrow.rays")
+                    }
+                    .padding(.trailing, 12)
+                }
                 if touchpadMode {
                     Button {
                         mouse.pressConsumer(HID.consumerKeyboardToggle)
