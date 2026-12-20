@@ -14,6 +14,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.Win32;
 using Windows.Devices.Bluetooth;
+using Windows.Devices.Bluetooth.Advertisement;
 using Windows.Devices.Bluetooth.GenericAttributeProfile;
 using Windows.Devices.Enumeration;
 using Windows.Storage.Streams;
@@ -59,6 +60,8 @@ sealed class HelperContext : ApplicationContext
     string? lastFromPhone;
     bool suppressClipboard;
     bool sendingClip;
+    readonly BluetoothLEAdvertisementWatcher adWatcher = new() { ScanningMode = BluetoothLEScanningMode.Active };
+    ulong? seenAddress;   // "Trackpad" 광고를 낸 주소
 
     public HelperContext()
     {
@@ -98,6 +101,13 @@ sealed class HelperContext : ApplicationContext
         connectTimer = new System.Windows.Forms.Timer { Interval = 4000 };
         connectTimer.Tick += async (_, _) => await TryConnect();
         connectTimer.Start();
+        // 광고에서 "Trackpad"를 찾아 둔다. Phone Link가 아이폰을 다른 이름으로 잡고 있어도 주소로 찾아갈 수 있다.
+        adWatcher.Received += (_, a) =>
+        {
+            if (a.Advertisement.LocalName == "Trackpad") seenAddress = a.BluetoothAddress;
+        };
+        try { adWatcher.Start(); } catch { }
+
         _ = TryConnect();
     }
 
@@ -106,6 +116,7 @@ sealed class HelperContext : ApplicationContext
         tray.Visible = false;
         tray.Dispose();
         watcher.Dispose();
+        try { adWatcher.Stop(); } catch { }
         Reset("종료");
         base.ExitThreadCore();
     }
@@ -125,49 +136,38 @@ sealed class HelperContext : ApplicationContext
         connecting = true;
         try
         {
-            var selector = GattDeviceService.GetDeviceSelectorFromUuid(ServiceId);
-            var found = await DeviceInformation.FindAllAsync(selector);
-            if (found.Count == 0)
-            {
-                SetStatus("아이폰 앱을 찾는 중 (윈도우에 Trackpad가 연결돼 있어야 해요)");
-                return;
-            }
+            // 1. 윈도우가 기억하는 서비스 목록에서 찾기
+            var found = await DeviceInformation.FindAllAsync(GattDeviceService.GetDeviceSelectorFromUuid(ServiceId));
             foreach (var info in found)
             {
                 var svc = await GattDeviceService.FromIdAsync(info.Id);
-                if (svc == null) continue;
-                var result = await svc.GetCharacteristicsAsync(BluetoothCacheMode.Uncached);
-                if (result.Status != GattCommunicationStatus.Success)
-                {
-                    svc.Dispose();
-                    continue;
-                }
-                var c = result.Characteristics.FirstOrDefault(x => x.Uuid == CmdId);
-                var e = result.Characteristics.FirstOrDefault(x => x.Uuid == EvtId);
-                if (c == null || e == null)
-                {
-                    svc.Dispose();
-                    continue;
-                }
-                e.ValueChanged += OnEvt;
-                var st = await e.WriteClientCharacteristicConfigurationDescriptorAsync(
-                    GattClientCharacteristicConfigurationDescriptorValue.Notify);
-                if (st != GattCommunicationStatus.Success)
-                {
-                    e.ValueChanged -= OnEvt;
-                    svc.Dispose();
-                    continue;
-                }
-                service = svc;
-                cmd = c;
-                evt = e;
-                device = svc.Device;
-                if (device != null) device.ConnectionStatusChanged += OnConnectionChanged;
-                lastEdge = 255;
-                SetStatus("연결됨");
-                return;
+                if (svc != null && await TryUse(svc, "기억된 서비스")) return;
             }
-            SetStatus("아이폰 앱이 켜져 있는지 확인하세요");
+
+            // 2. 짝을 맺은 블루투스 LE 기기(Phone Link가 잡은 아이폰 포함)에 직접 물어보기
+            var paired = await DeviceInformation.FindAllAsync(BluetoothLEDevice.GetDeviceSelectorFromPairingState(true));
+            foreach (var info in paired)
+            {
+                using var dev = await BluetoothLEDevice.FromIdAsync(info.Id);
+                if (dev == null) continue;
+                var svc = await FindService(dev);
+                if (svc != null && await TryUse(svc, "짝 맺은 기기 " + info.Name)) return;
+            }
+
+            // 3. 광고에서 본 주소로 찾아가기
+            if (seenAddress is ulong addr)
+            {
+                var dev = await BluetoothLEDevice.FromBluetoothAddressAsync(addr);
+                if (dev != null)
+                {
+                    var svc = await FindService(dev);
+                    if (svc != null && await TryUse(svc, "광고 주소")) return;
+                }
+            }
+
+            SetStatus(seenAddress == null
+                ? "아이폰 앱을 찾는 중 (앱이 켜져 있어야 해요)"
+                : "아이폰은 보이는데 통로를 못 열었어요");
         }
         catch (Exception ex)
         {
@@ -176,6 +176,53 @@ sealed class HelperContext : ApplicationContext
         finally
         {
             connecting = false;
+        }
+    }
+
+    static async Task<GattDeviceService?> FindService(BluetoothLEDevice dev)
+    {
+        try
+        {
+            var r = await dev.GetGattServicesForUuidAsync(ServiceId, BluetoothCacheMode.Uncached);
+            if (r.Status == GattCommunicationStatus.Success && r.Services.Count > 0) return r.Services[0];
+        }
+        catch { }
+        return null;
+    }
+
+    async Task<bool> TryUse(GattDeviceService svc, string via)
+    {
+        try
+        {
+            var result = await svc.GetCharacteristicsAsync(BluetoothCacheMode.Uncached);
+            if (result.Status != GattCommunicationStatus.Success) { svc.Dispose(); return false; }
+            var c = result.Characteristics.FirstOrDefault(x => x.Uuid == CmdId);
+            var e = result.Characteristics.FirstOrDefault(x => x.Uuid == EvtId);
+            if (c == null || e == null) { svc.Dispose(); return false; }
+            e.ValueChanged += OnEvt;
+            var st = await e.WriteClientCharacteristicConfigurationDescriptorAsync(
+                GattClientCharacteristicConfigurationDescriptorValue.Notify);
+            if (st != GattCommunicationStatus.Success)
+            {
+                e.ValueChanged -= OnEvt;
+                svc.Dispose();
+                SetStatus("통로 구독 실패(" + via + "): " + st);
+                return false;
+            }
+            service = svc;
+            cmd = c;
+            evt = e;
+            device = svc.Device;
+            if (device != null) device.ConnectionStatusChanged += OnConnectionChanged;
+            lastEdge = 255;
+            SetStatus("연결됨 (" + via + ")");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            svc.Dispose();
+            SetStatus("연결 오류(" + via + "): " + ex.Message);
+            return false;
         }
     }
 
