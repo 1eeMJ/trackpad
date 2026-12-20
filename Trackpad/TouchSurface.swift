@@ -121,7 +121,7 @@ final class SurfaceView: UIView {
     private let volumeStep: CGFloat = 22
 
     private var volumeStripOn: Bool {
-        UserDefaults.standard.object(forKey: "volumeStrip") as? Bool ?? true
+        false   // 볼륨 막대는 트랙패드 밖(ContentView의 VolumeStrip)으로 옮겼다
     }
 
     private func rawBegan(_ touches: Set<UITouch>) {

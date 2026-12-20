@@ -9,6 +9,7 @@
 //                      [0x02, flags, utf8...]  flags 1 = 처음 조각, 2 = 마지막 조각
 //   evt (아이폰 → PC): [0x01, pcActive]
 //                      [0x02, flags, utf8...]
+//                      [0x03, key]  1 = 볼륨 업, 2 = 볼륨 다운, 3 = 음소거
 
 using System.Runtime.InteropServices;
 using System.Text;
@@ -326,8 +327,19 @@ sealed class HelperContext : ApplicationContext
                     catch { suppressClipboard = false; }
                 }
                 break;
+            case 0x03:
+                byte vk = data[1] switch { 1 => 0xAF, 2 => 0xAE, 3 => 0xAD, _ => (byte)0 };
+                if (vk != 0)
+                {
+                    keybd_event(vk, 0, 0, UIntPtr.Zero);
+                    keybd_event(vk, 0, 2, UIntPtr.Zero);   // KEYEVENTF_KEYUP
+                }
+                break;
         }
     }
+
+    [DllImport("user32.dll")]
+    static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
 
     async void OnClipboardChanged()
     {

@@ -358,6 +358,16 @@ final class HIDMouse: NSObject, ObservableObject {
 
     /// 홈 같은 시스템 키(Consumer Control) 한 번 누르고 떼기.
     func pressConsumer(_ usage: UInt16) {
+        // 윈도우는 키보드 안에 섞인 볼륨 키를 무시한다. PC 도우미가 붙어 있으면 그쪽으로 볼륨 키를 누르게 한다.
+        if activeHost?.isWindows == true,
+           usage == HID.consumerVolumeUp || usage == HID.consumerVolumeDown {
+            if let c = helperCentral, let evt = helperEvtChar {
+                send(Data([0x03, usage == HID.consumerVolumeUp ? 1 : 2]), on: evt, to: [c])
+            } else {
+                note("PC 볼륨은 PC 도우미가 켜져 있어야 바뀌어요")
+            }
+            return
+        }
         guard keyboardEnabled || touchpadMode, keyQueue.count < 24 else { return }
         keyQueue.append(KeyFrame(mod: 0, key: 0, consumer: usage, ticks: 5))
         keyQueue.append(KeyFrame(mod: 0, key: 0, consumer: 0, ticks: 2))

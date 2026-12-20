@@ -79,21 +79,8 @@ struct ContentView: View {
                 .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 10))
             }
 
+            HStack(spacing: 8) {
             TouchSurface(mouse: mouse)
-                .overlay(alignment: .trailing) {
-                    if touchpadMode && volumeStrip {
-                        VStack(spacing: 6) {
-                            Image(systemName: "speaker.wave.2.fill")
-                            Capsule().frame(width: 3)
-                            Image(systemName: "speaker.fill")
-                        }
-                        .font(.caption2)
-                        .foregroundStyle(.white.opacity(0.25))
-                        .padding(.vertical, 24)
-                        .frame(width: 28)
-                        .allowsHitTesting(false)
-                    }
-                }
                 .overlay(alignment: .bottom) {
                     Text(touchpadMode
                          ? "트랙패드 모드 · 아이패드 트랙패드 제스처를 그대로 쓰세요\n가만히 누르고 있으면 꾹 누른 것처럼 클릭"
@@ -104,6 +91,10 @@ struct ContentView: View {
                         .padding(12)
                         .allowsHitTesting(false)
                 }
+                if touchpadMode && volumeStrip {
+                    VolumeStrip(mouse: mouse)
+                }
+            }
 
             if showClickButtons {
                 HStack(spacing: 10) {
@@ -266,7 +257,7 @@ struct SettingsView: View {
                 Section("화면") {
                     Toggle("클릭·우클릭 버튼 보이기", isOn: $showClickButtons)
                     Toggle("20초 동안 안 쓰면 화면 어둡게", isOn: $dimWhenIdle)
-                    Toggle("오른쪽 끝 볼륨 막대 (트랙패드 모드)", isOn: $volumeStrip)
+                    Toggle("오른쪽 볼륨 막대 (트랙패드 모드)", isOn: $volumeStrip)
                     Picker("진동", selection: $hapticLevel) {
                         Text("끔").tag(0)
                         Text("약").tag(1)
@@ -348,5 +339,56 @@ struct HostPadSettings: View {
             Text("세로 움직임 \(gainY, specifier: "%.1f")배")
             Slider(value: $gainY, in: 0.3...4.0, step: 0.1)
         }
+    }
+}
+
+
+/// 트랙패드 오른쪽 바깥의 볼륨 막대. 위로 끌면 볼륨 업, 아래로 끌면 다운.
+struct VolumeStrip: View {
+    let mouse: HIDMouse
+    @State private var lastY: CGFloat?
+    private let step: CGFloat = 22
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: 14)
+            .fill(Color.white.opacity(0.06))
+            .overlay {
+                VStack(spacing: 6) {
+                    Image(systemName: "speaker.wave.2.fill")
+                    Capsule().frame(width: 3)
+                    Image(systemName: "speaker.fill")
+                }
+                .font(.caption)
+                .foregroundStyle(.white.opacity(0.35))
+                .padding(.vertical, 18)
+            }
+            .frame(width: 40)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { v in
+                        IdleDimmer.shared.wake()
+                        let y = v.location.y
+                        guard var last = lastY else { lastY = y; return }
+                        while last - y >= step {
+                            last -= step
+                            mouse.pressConsumer(HID.consumerVolumeUp)
+                            tick()
+                        }
+                        while y - last >= step {
+                            last += step
+                            mouse.pressConsumer(HID.consumerVolumeDown)
+                            tick()
+                        }
+                        lastY = last
+                    }
+                    .onEnded { _ in lastY = nil }
+            )
+    }
+
+    private func tick() {
+        let level = UserDefaults.standard.object(forKey: "hapticLevel") as? Int ?? 1
+        guard level > 0 else { return }
+        UIImpactFeedbackGenerator(style: level >= 3 ? .medium : .light).impactOccurred()
     }
 }
