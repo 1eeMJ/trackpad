@@ -114,6 +114,8 @@ sealed class HelperContext : ApplicationContext
 
         tray.ShowBalloonTip(3000, "트랙패드 도우미", "트레이에서 실행 중이에요. 아이콘을 우클릭하면 상태가 보여요.", ToolTipIcon.Info);
 
+        CursorChanged = (size, ok, err) => tray.ShowBalloonTip(1500, "트랙패드 도우미",
+            ok ? $"커서 크기 {(size - NormalCursor) / 16 + 1}" : $"커서 크기를 못 바꿨어요 (오류 {err})", ok ? ToolTipIcon.None : ToolTipIcon.Warning);
         watcher = new ClipboardWatcher(OnClipboardChanged, ToggleCursorSize);
 
         cursorTimer = new System.Windows.Forms.Timer { Interval = 15 };
@@ -417,10 +419,15 @@ sealed class HelperContext : ApplicationContext
         ApplyCursorSize(now > NormalCursor ? NormalCursor : NormalCursor + (BigLevel - 1) * 16);
     }
 
+    static Action<int, bool, int>? CursorChanged;
+
     static void ApplyCursorSize(int next)
     {
         // SPI_SETCURSORBASESIZE(0x2029): 윈도우 설정 앱이 쓰는 것과 같은 호출
-        SystemParametersInfo(0x2029, 0, (IntPtr)next, 0x01 | 0x02);
+        bool ok = SystemParametersInfo(0x2029, 0, (IntPtr)next, 0x01 | 0x02);
+        // 커서를 다시 읽어 들이게 한다 (SPI_SETCURSORS)
+        SystemParametersInfo(0x0057, 0, IntPtr.Zero, 0x01 | 0x02);
+        CursorChanged?.Invoke(next, ok, ok ? 0 : Marshal.GetLastWin32Error());
         try
         {
             using var k = Registry.CurrentUser.CreateSubKey(CursorsKey);
