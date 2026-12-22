@@ -100,6 +100,12 @@ final class HIDMouse: NSObject, ObservableObject {
         send(Data([0x04, 0]), on: evt, to: [c])
     }
 
+    /// PC 큰 커서 크기(윈도우 설정 슬라이더 값 2~15)를 정하고 바로 적용
+    func setPCBigCursorLevel(_ level: Int) {
+        guard let c = helperCentral, let evt = helperEvtChar else { return }
+        send(Data([0x05, UInt8(max(2, min(15, level)))]), on: evt, to: [c])
+    }
+
     private func notifyHelperActive() {
         guard let c = helperCentral, let evt = helperEvtChar else { return }
         let pcActive: UInt8 = activeHost?.isWindows == true ? 1 : 0

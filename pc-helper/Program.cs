@@ -11,6 +11,7 @@
 //                      [0x02, flags, utf8...]
 //                      [0x03, key]  1 = 볼륨 업, 2 = 볼륨 다운, 3 = 음소거
 //                      [0x04, 0]    커서 크게 ↔ 원래대로
+//                      [0x05, n]    큰 커서 크기를 n(윈도우 설정 슬라이더 2~15)으로 정하고 바로 적용
 
 using System.Runtime.InteropServices;
 using System.Text;
@@ -83,7 +84,19 @@ sealed class HelperContext : ApplicationContext
         var menu = new ContextMenuStrip();
         menu.Items.Add(statusItem);
         menu.Items.Add(new ToolStripSeparator());
+        var sizeMenu = new ToolStripMenuItem("큰 커서 크기");
+        foreach (var n in new[] { 3, 5, 7, 9, 11, 13, 15 })
+        {
+            var item = new ToolStripMenuItem(n.ToString()) { Tag = n };
+            item.Click += (_, _) => SetBigCursorLevel(n);
+            sizeMenu.DropDownItems.Add(item);
+        }
+        sizeMenu.DropDownOpening += (_, _) =>
+        {
+            foreach (ToolStripMenuItem i in sizeMenu.DropDownItems) i.Checked = (int)i.Tag! == BigLevel;
+        };
         menu.Items.Add(bigCursor);
+        menu.Items.Add(sizeMenu);
         menu.Items.Add(startup);
         menu.Items.Add(quit);
 
@@ -334,6 +347,9 @@ sealed class HelperContext : ApplicationContext
             case 0x04:
                 ToggleCursorSize();
                 break;
+            case 0x05:
+                SetBigCursorLevel(data[1]);
+                break;
             case 0x03:
                 byte vk = data[1] switch { 1 => 0xAF, 2 => 0xAE, 3 => 0xAD, _ => (byte)0 };
                 if (vk != 0)
@@ -348,8 +364,38 @@ sealed class HelperContext : ApplicationContext
     // MARK: 커서 크기 (설정 > 접근성 > 마우스 포인터 크기와 같은 값. 32가 기본, 16씩 커진다)
 
     const int NormalCursor = 32;
-    const int BigCursor = 128;
     const string CursorsKey = @"Control Panel\Cursors";
+    const string HelperKey = @"Software\TrackpadHelper";
+
+    /// 큰 커서 크기. 윈도우 설정의 마우스 포인터 크기 슬라이더 값(1~15)과 같다.
+    static int BigLevel
+    {
+        get
+        {
+            try
+            {
+                using var k = Registry.CurrentUser.OpenSubKey(HelperKey);
+                if (k?.GetValue("BigCursorLevel") is int v && v >= 2 && v <= 15) return v;
+            }
+            catch { }
+            return 7;
+        }
+        set
+        {
+            try
+            {
+                using var k = Registry.CurrentUser.CreateSubKey(HelperKey);
+                k.SetValue("BigCursorLevel", value, RegistryValueKind.DWord);
+            }
+            catch { }
+        }
+    }
+
+    void SetBigCursorLevel(int level)
+    {
+        BigLevel = Math.Clamp(level, 2, 15);
+        ApplyCursorSize(NormalCursor + (BigLevel - 1) * 16);   // 바로 보여 준다
+    }
 
     void ToggleCursorSize()
     {
@@ -360,7 +406,11 @@ sealed class HelperContext : ApplicationContext
             if (k?.GetValue("CursorBaseSize") is int v) now = v;
         }
         catch { }
-        int next = now > NormalCursor ? NormalCursor : BigCursor;
+        ApplyCursorSize(now > NormalCursor ? NormalCursor : NormalCursor + (BigLevel - 1) * 16);
+    }
+
+    static void ApplyCursorSize(int next)
+    {
         // SPI_SETCURSORBASESIZE(0x2029): 윈도우 설정 앱이 쓰는 것과 같은 호출
         SystemParametersInfo(0x2029, 0, (IntPtr)next, 0x01 | 0x02);
         try

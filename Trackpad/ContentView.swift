@@ -189,6 +189,7 @@ struct SettingsView: View {
     @State private var editingHost: String = ""
     @AppStorage("autoSwitch") private var autoSwitch: Bool = true
     @AppStorage("clipShare") private var clipShare: Bool = true
+    @AppStorage("pcBigCursor") private var pcBigCursor: Double = 7
     @AppStorage("homePointer") private var homePointer: Bool = true
     @AppStorage("padIsLeft") private var padIsLeft: Bool = true
     @AppStorage("autoSwitchWidth") private var autoSwitchWidth: Double = 2500
@@ -218,6 +219,13 @@ struct SettingsView: View {
                                 .foregroundStyle(mouse.helperConnected ? .green : .secondary)
                         }
                         Toggle("클립보드 공유 (글자)", isOn: $clipShare)
+                        VStack(alignment: .leading) {
+                            Text("PC 큰 커서 크기 \(Int(pcBigCursor))")
+                            Slider(value: $pcBigCursor, in: 2...15, step: 1) { editing in
+                                if !editing { mouse.setPCBigCursorLevel(Int(pcBigCursor)) }
+                            }
+                        }
+                        .disabled(!mouse.helperConnected)
                     } header: {
                         Text("두 기기 전환")
                     } footer: {
