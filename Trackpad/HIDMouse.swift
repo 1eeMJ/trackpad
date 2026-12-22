@@ -65,21 +65,21 @@ final class HIDMouse: NSObject, ObservableObject {
     private var clipTimer: Timer?
     /// PC에서 받은 글자. 아이폰을 한동안 안 만지면 iOS가 유니버설 클립보드로 안 내보내서,
     /// 다음에 화면을 만질 때와 아이패드로 넘어갈 때 한 번 더 써 준다.
-    private var pendingClip: String?
+    private enum Clip { case text(String), image(Data, String) }
+    private var pendingClip: Clip?
     private var pendingClipAt = Date.distantPast
     private var pendingClipNoted = false
     private var lastRepublish = Date.distantPast
 
     private func republishClip(final: Bool) {
-        guard let text = pendingClip else { return }
+        guard let clip = pendingClip else { return }
         // 그 사이 다른 걸 복사했거나 너무 오래됐으면 덮어쓰지 않는다
         if UIPasteboard.general.changeCount != lastPasteboardChange
             || Date().timeIntervalSince(pendingClipAt) > 600 {
             pendingClip = nil
             return
         }
-        UIPasteboard.general.string = text
-        lastPasteboardChange = UIPasteboard.general.changeCount
+        write(clip)
         if final { pendingClip = nil }
     }
 
@@ -90,8 +90,54 @@ final class HIDMouse: NSObject, ObservableObject {
         republishClip(final: false)
         if pendingClip != nil, !pendingClipNoted {
             pendingClipNoted = true
-            note("PC 글자를 아이패드 쪽으로 다시 내보냄")
+            note("PC 클립보드를 아이패드 쪽으로 다시 내보냄")
         }
+    }
+
+    private func write(_ clip: Clip) {
+        switch clip {
+        case .text(let t): UIPasteboard.general.string = t
+        case .image(let d, let type): UIPasteboard.general.setData(d, forPasteboardType: type)
+        }
+        lastPasteboardChange = UIPasteboard.general.changeCount
+    }
+
+    private func receivedFromPC(_ clip: Clip) {
+        write(clip)
+        pendingClip = clip
+        pendingClipAt = Date()
+        pendingClipNoted = false
+        lastRepublish = Date()
+    }
+
+    // MARK: 사진 (와이파이)
+
+    private lazy var photoLink: PhotoLink = {
+        let l = PhotoLink(onReceive: { [weak self] kind, data in
+            self?.photoReceived(kind, data)
+        }, onLog: { [weak self] text in self?.note(text) })
+        l.onReady = { [weak self] port in self?.sendPhotoEndpoint(port) }
+        return l
+    }()
+
+    private func sendPhotoEndpoint(_ port: UInt16) {
+        guard let c = helperCentral, let evt = helperEvtChar else { return }
+        guard let ip = PhotoLink.wifiAddress() else {
+            note("와이파이가 꺼져 있어 사진 공유는 쉬어요")
+            return
+        }
+        var d = Data([0x06])
+        d.append(contentsOf: ip)
+        d.append(contentsOf: [UInt8(port >> 8), UInt8(port & 0xFF)])
+        send(d, on: evt, to: [c])
+    }
+
+    private func photoReceived(_ kind: UInt8, _ data: Data) {
+        guard kind == PhotoLink.kindImage,
+              UserDefaults.standard.object(forKey: "clipShare") as? Bool ?? true else { return }
+        let isPNG = data.starts(with: [0x89, 0x50, 0x4E, 0x47])
+        receivedFromPC(.image(data, isPNG ? "public.png" : "public.jpeg"))
+        note("PC 사진 받음 (\(data.count / 1024)KB)")
     }
 
     /// PC 커서를 크게 ↔ 원래대로 (PC 도우미가 바꾼다)
@@ -126,12 +172,7 @@ final class HIDMouse: NSObject, ObservableObject {
                 clipIn = Data()
                 guard UserDefaults.standard.object(forKey: "clipShare") as? Bool ?? true else { return }
                 lastFromPC = text
-                UIPasteboard.general.string = text
-                lastPasteboardChange = UIPasteboard.general.changeCount
-                pendingClip = text
-                pendingClipAt = Date()
-                pendingClipNoted = false
-                lastRepublish = Date()
+                receivedFromPC(.text(text))
                 note("PC 클립보드 받음 (\(text.count)자)")
             }
         default:
@@ -147,6 +188,10 @@ final class HIDMouse: NSObject, ObservableObject {
         let pb = UIPasteboard.general
         guard pb.changeCount != lastPasteboardChange else { return }
         lastPasteboardChange = pb.changeCount
+        if pb.hasImages && !pb.hasStrings {
+            sendImageToPC(pb)
+            return
+        }
         guard pb.hasStrings, let text = pb.string, text != lastFromPC else { return }
         let bytes = Data(text.utf8.prefix(20_000))
         let chunk = 180
@@ -164,6 +209,24 @@ final class HIDMouse: NSObject, ObservableObject {
         }
         lastFromPC = text
         note("클립보드를 PC로 보냄 (\(text.count)자)")
+    }
+
+    private func sendImageToPC(_ pb: UIPasteboard) {
+        guard photoLink.isConnected else {
+            note("사진은 PC와 같은 와이파이에 있어야 보내져요")
+            return
+        }
+        let data: Data?
+        if let png = pb.data(forPasteboardType: "public.png") {
+            data = png
+        } else if let jpg = pb.data(forPasteboardType: "public.jpeg") {
+            data = jpg
+        } else {
+            data = pb.image?.jpegData(compressionQuality: 0.92)   // HEIC 등은 JPEG로 바꿔 보낸다
+        }
+        guard let data, data.count <= PhotoLink.maxBytes else { return }
+        photoLink.send(kind: PhotoLink.kindImage, data)
+        note("사진을 PC로 보냄 (\(data.count / 1024)KB)")
     }
 
     /// 한 번이라도 붙었던 기기 순서 (1, 2, 3번 버튼). 기기 고유 ID를 저장해 둔다.
@@ -985,6 +1048,7 @@ extension HIDMouse: CBPeripheralManagerDelegate {
             markWindows(central)
             note("PC 도우미 연결됨")
             notifyHelperActive()
+            if UserDefaults.standard.object(forKey: "clipShare") as? Bool ?? true { photoLink.start() }
             return
         }
         if characteristic === tpChar {

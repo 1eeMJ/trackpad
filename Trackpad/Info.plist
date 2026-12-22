@@ -24,6 +24,8 @@
 	<true/>
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>아이폰을 블루투스 마우스로 만들어 아이패드 커서를 움직이는 데 씁니다.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>PC 도우미와 같은 와이파이에서 클립보드 사진을 주고받는 데 씁니다.</string>
 	<key>UILaunchScreen</key>
 	<dict/>
 	<key>UIRequiredDeviceCapabilities</key>

@@ -11,8 +11,12 @@
 //                      [0x02, flags, utf8...]
 //                      [0x03, key]  1 = 볼륨 업, 2 = 볼륨 다운, 3 = 음소거
 //                      [0x04, 0]    커서 크게 ↔ 원래대로
+//                      [0x06, ip(4), port(2)]  사진용 와이파이 통로 주소. PC가 TCP로 들어간다.
 //                      [0x05, n]    큰 커서 크기를 n(윈도우 설정 슬라이더 2~15)으로 정하고 바로 적용
 
+using System.Drawing.Imaging;
+using System.Net;
+using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.Win32;
@@ -350,6 +354,10 @@ sealed class HelperContext : ApplicationContext
             case 0x05:
                 SetBigCursorLevel(data[1]);
                 break;
+            case 0x06 when data.Length >= 7:
+                photoEndpoint = new IPEndPoint(new IPAddress(data[1..5]), (data[5] << 8) | data[6]);
+                _ = ConnectPhoto();
+                break;
             case 0x03:
                 byte vk = data[1] switch { 1 => 0xAF, 2 => 0xAE, 3 => 0xAD, _ => (byte)0 };
                 if (vk != 0)
@@ -429,6 +437,102 @@ sealed class HelperContext : ApplicationContext
     [DllImport("user32.dll")]
     static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
 
+    // MARK: 사진 (와이파이 TCP). 묶음: [종류 1][길이 4, 큰 쪽 먼저][내용], 종류 1 = 사진
+
+    IPEndPoint? photoEndpoint;
+    TcpClient? photoClient;
+    NetworkStream? photoStream;
+    readonly SemaphoreSlim photoLock = new(1, 1);
+
+    async Task<bool> ConnectPhoto()
+    {
+        if (photoEndpoint == null) return false;
+        await photoLock.WaitAsync();
+        try
+        {
+            if (photoClient?.Connected == true && photoClient.Client.RemoteEndPoint?.Equals(photoEndpoint) == true) return true;
+            try { photoClient?.Close(); } catch { }
+            var c = new TcpClient { NoDelay = true };
+            var connect = c.ConnectAsync(photoEndpoint.Address, photoEndpoint.Port);
+            if (await Task.WhenAny(connect, Task.Delay(4000)) != connect || !c.Connected)
+            {
+                try { c.Close(); } catch { }
+                return false;
+            }
+            photoClient = c;
+            photoStream = c.GetStream();
+            _ = ReadPhotos(c, photoStream);
+            return true;
+        }
+        catch { return false; }
+        finally { photoLock.Release(); }
+    }
+
+    async Task ReadPhotos(TcpClient c, NetworkStream s)
+    {
+        var header = new byte[5];
+        try
+        {
+            while (c.Connected)
+            {
+                await s.ReadExactlyAsync(header);
+                int len = (header[1] << 24) | (header[2] << 16) | (header[3] << 8) | header[4];
+                if (len <= 0 || len > 40_000_000) break;
+                var body = new byte[len];
+                await s.ReadExactlyAsync(body);
+                if (header[0] == 1) ui.Post(_ => SetClipboardImage(body), null);
+            }
+        }
+        catch { }
+        try { c.Close(); } catch { }
+    }
+
+    void SetClipboardImage(byte[] bytes)
+    {
+        try
+        {
+            using var ms = new MemoryStream(bytes);
+            using var img = Image.FromStream(ms);
+            var bmp = new Bitmap(img);
+            var obj = new DataObject();
+            obj.SetImage(bmp);
+            // PNG도 같이 넣어 두면 투명도와 화질을 살리는 앱이 많다
+            obj.SetData("PNG", false, new MemoryStream(PngBytes(bmp)));
+            suppressClipboard = true;
+            Clipboard.SetDataObject(obj, true);
+        }
+        catch { suppressClipboard = false; }
+    }
+
+    static byte[] PngBytes(Image img)
+    {
+        using var ms = new MemoryStream();
+        img.Save(ms, ImageFormat.Png);
+        return ms.ToArray();
+    }
+
+    async Task SendClipboardImage()
+    {
+        byte[] png;
+        try
+        {
+            using var img = Clipboard.GetImage();
+            if (img == null) return;
+            png = PngBytes(img);
+        }
+        catch { return; }
+        if (png.Length > 40_000_000) return;
+        if (!await ConnectPhoto() || photoStream == null) return;
+        var header = new byte[] { 1, (byte)(png.Length >> 24), (byte)(png.Length >> 16), (byte)(png.Length >> 8), (byte)png.Length };
+        try
+        {
+            await photoStream.WriteAsync(header);
+            await photoStream.WriteAsync(png);
+            await photoStream.FlushAsync();
+        }
+        catch { try { photoClient?.Close(); } catch { } }
+    }
+
     async void OnClipboardChanged()
     {
         if (suppressClipboard)
@@ -437,6 +541,14 @@ sealed class HelperContext : ApplicationContext
             return;
         }
         if (cmd == null || sendingClip) return;
+        bool imageOnly;
+        try { imageOnly = Clipboard.ContainsImage() && !Clipboard.ContainsText(); }
+        catch { return; }
+        if (imageOnly)
+        {
+            await SendClipboardImage();
+            return;
+        }
         string text;
         try
         {
