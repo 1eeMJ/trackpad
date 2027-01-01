@@ -33,6 +33,11 @@ jobs:
             echo "/tmp/xcodegen/xcodegen/bin" >> "$GITHUB_PATH"
           fi
 
+      - name: Test mouse-to-finger logic
+        run: |
+          swiftc -o /tmp/mouse-test Trackpad/MouseFingers.swift tests/main.swift
+          /tmp/mouse-test
+
       - name: Build
         run: bash scripts/build_unsigned_ipa.sh
 

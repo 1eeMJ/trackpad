@@ -1,17 +1,21 @@
 // 트랙패드 PC 도우미
 //
-// 아이폰 트랙패드 앱과 블루투스로 붙어서 두 가지를 한다.
+// 아이폰 트랙패드 앱과 블루투스로 붙어서 세 가지를 한다.
 // 1. 커서가 PC 화면 끝에 닿았는지 아이폰에 알려 준다. 아이폰은 그걸 보고 아이패드로 넘긴다.
 // 2. 클립보드 글자를 주고받는다. 아이폰과 아이패드 사이는 애플의 유니버설 클립보드가 잇는다.
+// 3. PC 마우스를 화면 끝 너머로 밀면 아이패드를 조작하게 한다 (MouseGrab.cs).
 //
 // 통로(아이폰 앱의 자체 GATT 서비스)
 //   cmd (PC → 아이폰): [0x01, edge]  edge 0 없음, 1 왼쪽 끝, 2 오른쪽 끝
 //                      [0x02, flags, utf8...]  flags 1 = 처음 조각, 2 = 마지막 조각
+//                      [0x07, op, edge]  PC 마우스. op 1 = 아이패드로 넘겨 달라(edge 0 = 단축키), 0 = 돌아오기
+//                      [0x08, buttons, dx, dy, wheel, pan]  마우스 움직임. 각 값은 2바이트, 작은 쪽 먼저
 //   evt (아이폰 → PC): [0x01, pcActive]
 //                      [0x02, flags, utf8...]
 //                      [0x03, key]  1 = 볼륨 업, 2 = 볼륨 다운, 3 = 음소거
 //                      [0x04, 0]    커서 크게 ↔ 원래대로
 //                      [0x06, ip(4), port(2)]  사진용 와이파이 통로 주소. PC가 TCP로 들어간다.
+//                      [0x07, on]   1 = PC 마우스가 아이패드에 가 있음(1초마다 다시 보냄), 0 = PC로 돌려줌
 //                      [0x05, n]    큰 커서 크기를 n(윈도우 설정 슬라이더 2~15)으로 정하고 바로 적용
 
 using System.Drawing.Imaging;
@@ -51,6 +55,7 @@ sealed class HelperContext : ApplicationContext
 
     readonly NotifyIcon tray;
     readonly ClipboardWatcher watcher;
+    readonly MouseGrab grab;
     readonly System.Windows.Forms.Timer cursorTimer;
     readonly System.Windows.Forms.Timer connectTimer;
     readonly SynchronizationContext ui;
@@ -68,6 +73,8 @@ sealed class HelperContext : ApplicationContext
     bool suppressClipboard;
     bool sendingClip;
     readonly BluetoothLEAdvertisementWatcher adWatcher = new() { ScanningMode = BluetoothLEScanningMode.Active };
+    bool pumping;
+    byte sentButtons;
     ulong? seenAddress;   // "Trackpad" 광고를 낸 주소
 
     public HelperContext()
@@ -83,6 +90,8 @@ sealed class HelperContext : ApplicationContext
         };
         var bigCursor = new ToolStripMenuItem("커서 크게 ↔ 원래대로  (Ctrl+Alt+M)");
         bigCursor.Click += (_, _) => ToggleCursorSize();
+        var mouseCross = new ToolStripMenuItem("마우스로 아이패드까지 넘어가기  (Ctrl+Alt+I)") { Checked = MouseCross };
+        mouseCross.Click += (_, _) => mouseCross.Checked = grab!.Enabled = MouseCross = !mouseCross.Checked;
         var quit = new ToolStripMenuItem("종료");
         quit.Click += (_, _) => ExitThread();
         var menu = new ContextMenuStrip();
@@ -99,6 +108,7 @@ sealed class HelperContext : ApplicationContext
         {
             foreach (ToolStripMenuItem i in sizeMenu.DropDownItems) i.Checked = (int)i.Tag! == BigLevel;
         };
+        menu.Items.Add(mouseCross);
         menu.Items.Add(bigCursor);
         menu.Items.Add(sizeMenu);
         menu.Items.Add(startup);
@@ -116,7 +126,9 @@ sealed class HelperContext : ApplicationContext
 
         CursorChanged = (size, ok, err) => tray.ShowBalloonTip(1500, "트랙패드 도우미",
             ok ? $"커서 크기 {(size - NormalCursor) / 16 + 1}" : $"커서 크기를 못 바꿨어요 (오류 {err})", ok ? ToolTipIcon.None : ToolTipIcon.Warning);
-        watcher = new ClipboardWatcher(OnClipboardChanged, ToggleCursorSize);
+        watcher = new ClipboardWatcher(OnClipboardChanged, ToggleCursorSize, ToggleMouse);
+        grab = new MouseGrab(edge => ui.Post(_ => AskCross(edge), null),
+                             () => ui.Post(_ => PumpMouse(), null)) { Enabled = MouseCross };
 
         cursorTimer = new System.Windows.Forms.Timer { Interval = 15 };
         cursorTimer.Tick += (_, _) => CheckCursor();
@@ -142,6 +154,7 @@ sealed class HelperContext : ApplicationContext
         watcher.Dispose();
         try { adWatcher.Stop(); } catch { }
         Reset("종료");
+        grab.Dispose();
         base.ExitThreadCore();
     }
 
@@ -266,6 +279,7 @@ sealed class HelperContext : ApplicationContext
         evt = null;
         device = null;
         clipIn.Clear();
+        grab.End();
         SetStatus(why);
     }
 
@@ -303,7 +317,7 @@ sealed class HelperContext : ApplicationContext
 
     void CheckCursor()
     {
-        if (cmd == null) return;
+        if (cmd == null || grab.Grabbing) return;
         if (!GetCursorPos(out var p)) return;
         var vs = SystemInformation.VirtualScreen;
         byte edge = p.X <= vs.Left ? (byte)1 : p.X >= vs.Right - 1 ? (byte)2 : (byte)0;
@@ -313,6 +327,75 @@ sealed class HelperContext : ApplicationContext
         lastEdge = edge;
         lastEdgeSent = now;
         _ = Write(new byte[] { 0x01, edge }, false);
+    }
+
+    // MARK: PC 마우스로 아이패드 조작
+
+    /// 아이폰 앱에 묻는다. 앱이 [0x07, 1]로 답해야 마우스를 잡으므로, 예전 앱이면 아무 일도 없다.
+    void AskCross(byte edge)
+    {
+        if (cmd != null && !grab.Grabbing) _ = Write(new byte[] { 0x07, 1, edge }, true);
+    }
+
+    /// Ctrl+Alt+I. 아이패드에 가 있으면 앱의 답을 기다리지 않고 바로 마우스를 돌려받는다.
+    void ToggleMouse()
+    {
+        if (!grab.Grabbing) { AskCross(0); return; }
+        grab.End();
+        _ = Write(new byte[] { 0x07, 0, 0 }, true);
+    }
+
+    void OnMouseState(bool onPad)
+    {
+        if (!onPad) grab.End();
+        else if (grab.Grabbing) grab.KeepAlive();
+        else if (MouseGrab.AnyButtonDown()) _ = Write(new byte[] { 0x07, 0, 0 }, true);
+        else
+        {
+            sentButtons = 0;
+            grab.Begin();
+        }
+    }
+
+    async void PumpMouse()
+    {
+        if (pumping) return;
+        pumping = true;
+        try
+        {
+            while (cmd != null && grab.TryTake(out var p))
+            {
+                // 버튼이 바뀐 묶음은 빠지면 눌린 채로 남으니 답을 받는 쓰기로 보낸다.
+                bool changed = p.Buttons != sentButtons;
+                sentButtons = p.Buttons;
+                if (!await Write(p.ToBytes(), changed)) return;
+                // 아이폰이 1초에 60번 보내므로 그보다 자주 보낼 필요가 없다. 그동안의 움직임은 합쳐진다.
+                await Task.Delay(10);
+            }
+        }
+        finally { pumping = false; }
+    }
+
+    static bool MouseCross
+    {
+        get
+        {
+            try
+            {
+                using var k = Registry.CurrentUser.OpenSubKey(HelperKey);
+                return k?.GetValue("MouseCross") is not int v || v != 0;
+            }
+            catch { return true; }
+        }
+        set
+        {
+            try
+            {
+                using var k = Registry.CurrentUser.CreateSubKey(HelperKey);
+                k.SetValue("MouseCross", value ? 1 : 0, RegistryValueKind.DWord);
+            }
+            catch { }
+        }
     }
 
     // MARK: 클립보드
@@ -349,6 +432,9 @@ sealed class HelperContext : ApplicationContext
                     }
                     catch { suppressClipboard = false; }
                 }
+                break;
+            case 0x07:
+                OnMouseState(data[1] == 1);
                 break;
             case 0x04:
                 ToggleCursorSize();
@@ -618,6 +704,7 @@ sealed class ClipboardWatcher : NativeWindow, IDisposable
     const int WM_HOTKEY = 0x0312;
     readonly Action onChange;
     readonly Action onHotkey;
+    readonly Action onMouseHotkey;
 
     [DllImport("user32.dll", SetLastError = true)]
     static extern bool RegisterHotKey(IntPtr hwnd, int id, uint mods, uint vk);
@@ -631,19 +718,23 @@ sealed class ClipboardWatcher : NativeWindow, IDisposable
     [DllImport("user32.dll", SetLastError = true)]
     static extern bool RemoveClipboardFormatListener(IntPtr hwnd);
 
-    public ClipboardWatcher(Action onChange, Action onHotkey)
+    public ClipboardWatcher(Action onChange, Action onHotkey, Action onMouseHotkey)
     {
         this.onChange = onChange;
         this.onHotkey = onHotkey;
+        this.onMouseHotkey = onMouseHotkey;
         CreateHandle(new CreateParams());
         AddClipboardFormatListener(Handle);
         // Ctrl+Alt+M: 커서 크게 ↔ 원래대로 (MOD_ALT 1 | MOD_CONTROL 2 | MOD_NOREPEAT 0x4000)
         RegisterHotKey(Handle, 1, 0x0001 | 0x0002 | 0x4000, (uint)'M');
+        // Ctrl+Alt+I: PC 마우스를 아이패드로 ↔ PC로
+        RegisterHotKey(Handle, 2, 0x0001 | 0x0002 | 0x4000, (uint)'I');
     }
 
     protected override void WndProc(ref Message m)
     {
         if (m.Msg == WM_CLIPBOARDUPDATE) onChange();
+        else if (m.Msg == WM_HOTKEY && (int)m.WParam == 2) onMouseHotkey();
         else if (m.Msg == WM_HOTKEY) onHotkey();
         base.WndProc(ref m);
     }
@@ -651,6 +742,7 @@ sealed class ClipboardWatcher : NativeWindow, IDisposable
     public void Dispose()
     {
         UnregisterHotKey(Handle, 1);
+        UnregisterHotKey(Handle, 2);
         RemoveClipboardFormatListener(Handle);
         DestroyHandle();
     }
