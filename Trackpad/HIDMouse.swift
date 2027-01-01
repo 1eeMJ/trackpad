@@ -41,6 +41,7 @@ final class HIDMouse: NSObject, ObservableObject {
             if oldValue != activeHostID {
                 notifyHelperActive()
                 if activeHost?.isWindows == false { republishClip(final: true) }
+                if mouseOnPad, activeHost?.isWindows != false { endMouse() }
             }
         }
     }
@@ -50,7 +51,10 @@ final class HIDMouse: NSObject, ObservableObject {
     // 도우미 → 아이폰 (cmd 쓰기)
     //   [0x01, edge]            커서가 PC 화면 끝에 닿았는지. 0 없음, 1 왼쪽 끝, 2 오른쪽 끝
     //   [0x02, flags, utf8...]  PC 클립보드 글자 조각. flags 1 = 처음, 2 = 마지막
+    //   [0x07, op, edge]        PC 마우스. op 1 = 아이패드로 넘겨 달라(edge 0 = 단축키), 0 = PC로 돌아오기
+    //   [0x08, buttons, dx, dy, wheel, pan]  마우스 움직임. 각 값은 2바이트, 작은 쪽 먼저
     // 아이폰 → 도우미 (evt 알림)
+    //   [0x07, on]              PC 마우스가 아이패드에 가 있는지. 가 있는 동안 1초마다 다시 보낸다
     //   [0x01, pcActive]        지금 PC로 보내고 있는지
     //   [0x02, flags, utf8...]  아이폰 클립보드 글자 조각
     private var helperCmdChar: CBMutableCharacteristic?
@@ -175,9 +179,117 @@ final class HIDMouse: NSObject, ObservableObject {
                 receivedFromPC(.text(text))
                 note("PC 클립보드 받음 (\(text.count)자)")
             }
+        case 0x07 where data.count >= 3:
+            let edge = data[data.startIndex + 2]
+            if data[data.startIndex + 1] == 1 { beginMouse(edge: edge) } else { returnMouse() }
+        case 0x08 where data.count >= 10:
+            guard mouseOnPad else { return }
+            pushMouse([UInt8](data))
         default:
             break
         }
+    }
+
+    // MARK: PC 마우스로 아이패드 조작
+
+    /// PC 마우스가 지금 아이패드를 움직이는지
+    @Published private(set) var mouseOnPad = false
+    private var mouseFingers = MouseFingers()
+
+    private func sendMouseState() {
+        guard let c = helperCentral, let evt = helperEvtChar else { return }
+        send(Data([0x07, mouseOnPad ? 1 : 0]), on: evt, to: [c])
+    }
+
+    private func beginMouse(edge: UInt8) {
+        if mouseOnPad { sendMouseState(); return }
+        guard let pad = hosts.first(where: { !$0.isWindows }) else {
+            note("PC 마우스: 연결된 아이패드가 없어요")
+            return
+        }
+        let d = UserDefaults.standard
+        let padIsLeft = d.object(forKey: "padIsLeft") as? Bool ?? true
+        if edge != 0 {
+            // 화면 끝으로 넘어왔으면 돌아갈 때도 화면 끝을 알아야 한다. trackCursor와 같은 조건.
+            guard hosts.count == 2, hosts.contains(where: { $0.isWindows }),
+                  d.object(forKey: "autoSwitch") as? Bool ?? true,
+                  edge == (padIsLeft ? 1 : 2) else { return }
+        }
+        let side: Double = padIsLeft ? 1 : 0
+        if activeHost?.id != pad.id {
+            jump(to: pad, enterAt: side)
+        } else {
+            if d.object(forKey: "homePointer") as? Bool ?? true { homePointer(toRight: padIsLeft) }
+            estX = side
+            overflow = 0
+        }
+        mouseFingers.reset()
+        mouseOnPad = true
+        note("PC 마우스가 아이패드로 넘어옴")
+        sendMouseState()
+    }
+
+    /// PC에서 단축키로 불러들였을 때
+    private func returnMouse() {
+        guard mouseOnPad else { return }
+        if let pc = hosts.first(where: { $0.isWindows }) {
+            jump(to: pc, enterAt: UserDefaults.standard.object(forKey: "padIsLeft") as? Bool ?? true ? 0 : 1)
+        }
+        if mouseOnPad { endMouse() }
+    }
+
+    private func endMouse() {
+        guard mouseOnPad else { return }
+        mouseOnPad = false
+        if mouseFingers.isTouching, let pad = hosts.first(where: { !$0.isWindows }) { liftAll(on: pad) }
+        mouseFingers.reset()
+        note("PC 마우스가 PC로 돌아감")
+        sendMouseState()
+    }
+
+    /// 손가락과 버튼을 모두 뗀 보고서
+    private func liftAll(on host: Host) {
+        guard let tp = tpChar else { return }
+        send(Data(repeating: 0, count: HID.touchpadReportLength + (unifiedPad ? 1 : 0)), on: tp, to: [host.central])
+    }
+
+    private func pushMouse(_ b: [UInt8]) {
+        func value(_ i: Int) -> Double { Double(Int16(bitPattern: UInt16(b[i]) | UInt16(b[i + 1]) << 8)) }
+        let d = UserDefaults.standard
+        let id = activeHost?.id.uuidString
+        // 손가락과 같은 가로·세로 비율을 써야 대각선이 똑바로 간다.
+        let k = (d.object(forKey: "pcMouseSpeed") as? Double ?? 0.4) * HostSettings.speed(id)
+        // 휠 한 칸(120)에 손가락 8mm. 휠을 위로 굴리면 손가락은 아래로 민다(자연스러운 스크롤 기준).
+        let w = (d.object(forKey: "pcWheelSpeed") as? Double ?? 1.0) * 80 / 120
+            * (d.bool(forKey: "pcWheelInvert") ? -1 : 1)
+        mouseFingers.push(.init(buttons: b[1] & 0x03,
+                                dx: value(2) * k * HostSettings.gainX(id),
+                                dy: value(4) * k * HostSettings.gainY(id),
+                                scrollX: -value(8) * w,
+                                scrollY: value(6) * w))
+    }
+
+    /// 마우스 차례였으면 true. 진짜 손가락이 닿으면 손가락이 먼저다.
+    private func flushMouse(_ tp: CBMutableCharacteristic) -> Bool {
+        guard mouseOnPad, let pad = activeHost, !pad.isWindows else { return false }
+        if contacts.contains(where: { $0 != nil }) {
+            guard mouseFingers.isTouching else { mouseFingers.reset(); return false }
+            mouseFingers.reset()
+            liftAll(on: pad)
+            return true
+        }
+        // 앞 보고서가 밀려 있으면 이번은 쉰다. 마우스 보고서는 하나라도 빠지면 손가락을 뗀 걸 놓칠 수 있다.
+        guard canSend, queued.isEmpty else { return true }
+        guard let f = mouseFingers.next() else { return false }
+        var out: [Contact?] = Array(repeating: nil, count: HID.maxContacts)
+        for (i, finger) in f.fingers.enumerated() {
+            guard let finger else { continue }
+            out[i] = Contact(x: UInt16(finger.x), y: UInt16(finger.y), down: finger.down, reported: true)
+        }
+        let flip = HostSettings.flipY(pad.id.uuidString, isWindows: false)
+        send(encodeTouchpad(flip: flip, contacts: out, pressed: f.pressed ? 1 : 0), on: tp, to: targets)
+        if f.moved != 0 { trackCursor(dx: f.moved, canJump: !mouseFingers.isHolding) }
+        return true
     }
 
     /// 아이폰 클립보드가 바뀌었으면(아이패드에서 복사한 것도 유니버설 클립보드로 들어온다) PC로 보낸다.
@@ -395,6 +507,7 @@ final class HIDMouse: NSObject, ObservableObject {
             l.preferredFramesPerSecond = 60
             clipTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
                 self?.checkPasteboard()
+                if self?.mouseOnPad == true { self?.sendMouseState() }
             }
             l.add(to: .main, forMode: .common)
             link = l
@@ -557,7 +670,8 @@ final class HIDMouse: NSObject, ObservableObject {
     /// 끝에 닿은 뒤 더 밀어붙인 양 (화면 폭 비율)
     private var overflow: Double = 0
 
-    private func trackCursor(dx: Double) {
+    /// canJump가 false면(끌어 옮기는 중) 위치만 따라가고 넘기지는 않는다.
+    private func trackCursor(dx: Double, canJump: Bool = true) {
         let d = UserDefaults.standard
         guard hosts.count == 2, d.object(forKey: "autoSwitch") as? Bool ?? true,
               let cur = activeHost,
@@ -588,14 +702,15 @@ final class HIDMouse: NSObject, ObservableObject {
         if estX < 0 {
             overflow += -estX
             estX = 0
-            if cur.id == rightHost.id && overflow > 0.15 { jump(to: leftHost, enterAt: 1) }
+            if canJump && cur.id == rightHost.id && overflow > 0.15 { jump(to: leftHost, enterAt: 1) }
         } else if estX > 1 {
             overflow += estX - 1
             estX = 1
-            if cur.id == leftHost.id && overflow > 0.15 { jump(to: rightHost, enterAt: 0) }
+            if canJump && cur.id == leftHost.id && overflow > 0.15 { jump(to: rightHost, enterAt: 0) }
         } else if dx != 0 {
             overflow = 0
         }
+        if !canJump { overflow = 0 }
     }
 
     /// 화면 끝으로 커서를 보내는 가짜 손가락 프레임들 (한 프레임 = 손가락 배열)
@@ -712,13 +827,14 @@ final class HIDMouse: NSObject, ObservableObject {
         }
         let anyContact = contacts.contains { $0 != nil }
         // 손가락이 닿아 있는 동안은 움직이지 않아도 계속 보낸다 (가이드 예시는 60Hz).
-        guard tpDirty || anyContact else { return }
+        guard tpDirty || anyContact || (mouseOnPad && mouseFingers.busy) else { return }
         tpDirty = false
 
         // 커서를 화면 끝으로 보내는 가짜 손가락이 남아 있으면 그걸 먼저 보내고, 진짜 손가락은 쉰다.
         if !homingFrames.isEmpty, tpSubscribed, let tp = tpChar {
             let frame = homingFrames.removeFirst()
-            send(encodeTouchpad(flip: false, contacts: frame), on: tp, to: targets)
+            mouseFingers.dropMotion()
+            send(encodeTouchpad(flip: false, contacts: frame, pressed: buttons), on: tp, to: targets)
             if !homingFrames.isEmpty { tpDirty = true }
             // 가짜 손가락이 끝나면 지금 닿아 있는 진짜 손가락은 새로 닿은 것처럼 다시 시작한다.
             if homingFrames.isEmpty {
@@ -726,6 +842,8 @@ final class HIDMouse: NSObject, ObservableObject {
             }
             return
         }
+
+        if tpSubscribed, let tp = tpChar, flushMouse(tp) { return }
 
         // 아이패드는 이 형식에서 위아래를 반대로 읽어서 기본으로 뒤집는다.
         if tpSubscribed, surfaceOn || buttons != 0, let tp = tpChar {
@@ -750,12 +868,12 @@ final class HIDMouse: NSObject, ObservableObject {
 
     /// 지금 손가락 상태를 보고서 바이트로. flip이면 위아래를 뒤집는다.
     private func encodeTouchpad(flip: Bool) -> Data {
-        encodeTouchpad(flip: flip, contacts: contacts)
+        encodeTouchpad(flip: flip, contacts: contacts, pressed: buttons)
     }
 
-    private func encodeTouchpad(flip: Bool, contacts: [Contact?]) -> Data {
+    private func encodeTouchpad(flip: Bool, contacts: [Contact?], pressed: UInt8) -> Data {
         let scan = UInt16(truncatingIfNeeded: Int(CACurrentMediaTime() * 10_000))
-        var d = Data([UInt8(scan & 0xFF), UInt8(scan >> 8), buttons & 0x03])
+        var d = Data([UInt8(scan & 0xFF), UInt8(scan >> 8), pressed & 0x03])
         // 겸용 형식은 윈도우가 앞에서부터 contact count개만 읽으므로 닿은 손가락을 앞으로 모은다.
         let order: [Int] = unifiedPad
             ? (0..<HID.maxContacts).filter { contacts[$0] != nil } + (0..<HID.maxContacts).filter { contacts[$0] == nil }
@@ -791,7 +909,8 @@ final class HIDMouse: NSObject, ObservableObject {
         if ch === tpChar {
             // 손가락 위치는 최신 것 하나만 의미가 있다. 밀린 옛 위치를 다 버려서
             // 두 기기에 붙어 있을 때 커서가 늦게 따라오는 걸 막는다.
-            queued.removeAll { $0.1 === tpChar }
+            // 다른 기기로 갈 것은 남긴다. 넘어가기 직전의 "손가락 뗌"이 지워지면 그 기기에 손가락이 남는다.
+            queued.removeAll { $0.1 === tpChar && $0.2?.first?.identifier == centrals?.first?.identifier }
             queued.append((data, ch, centrals))
         } else {
             queued.append((data, ch, centrals))
@@ -1081,6 +1200,7 @@ extension HIDMouse: CBPeripheralManagerDelegate {
             helperConnected = false
             helperCentral = nil
             pcEdge = 0
+            endMouse()
             note("PC 도우미 끊김")
             return
         }

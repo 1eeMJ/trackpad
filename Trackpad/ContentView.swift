@@ -190,6 +190,9 @@ struct SettingsView: View {
     @AppStorage("autoSwitch") private var autoSwitch: Bool = true
     @AppStorage("clipShare") private var clipShare: Bool = true
     @AppStorage("pcBigCursor") private var pcBigCursor: Double = 7
+    @AppStorage("pcMouseSpeed") private var pcMouseSpeed: Double = 0.4
+    @AppStorage("pcWheelSpeed") private var pcWheelSpeed: Double = 1.0
+    @AppStorage("pcWheelInvert") private var pcWheelInvert: Bool = false
     @AppStorage("homePointer") private var homePointer: Bool = true
     @AppStorage("padIsLeft") private var padIsLeft: Bool = true
     @AppStorage("autoSwitchWidth") private var autoSwitchWidth: Double = 2500
@@ -226,10 +229,19 @@ struct SettingsView: View {
                             }
                         }
                         .disabled(!mouse.helperConnected)
+                        VStack(alignment: .leading) {
+                            Text("PC 마우스 속도 \(pcMouseSpeed, specifier: "%.2f")")
+                            Slider(value: $pcMouseSpeed, in: 0.1...1.5, step: 0.05)
+                        }
+                        VStack(alignment: .leading) {
+                            Text("PC 마우스 휠 속도 \(pcWheelSpeed, specifier: "%.1f")배")
+                            Slider(value: $pcWheelSpeed, in: 0.3...4.0, step: 0.1)
+                        }
+                        Toggle("PC 마우스 휠 방향 반대로", isOn: $pcWheelInvert)
                     } header: {
                         Text("두 기기 전환")
                     } footer: {
-                        Text("아이패드와 PC가 같이 붙어 있고 패드 형식이 윈도우 겸용일 때 동작합니다. PC 도우미를 켜 두면 PC 쪽은 실제 커서 위치로 정확히 넘어가고, 아이패드 쪽은 손가락 움직임으로 추정합니다. 클립보드 공유도 PC 도우미가 있어야 동작합니다. 끝에 닿기도 전에 넘어가면 값을 올리고, 끝에서 한참 밀어야 넘어가면 내리세요. 위쪽 ⇄ 버튼으로 언제든 직접 바꿀 수 있습니다.")
+                        Text("아이패드와 PC가 같이 붙어 있고 패드 형식이 윈도우 겸용일 때 동작합니다. PC 도우미를 켜 두면 PC 쪽은 실제 커서 위치로 정확히 넘어가고, 아이패드 쪽은 손가락 움직임으로 추정합니다. 클립보드 공유도 PC 도우미가 있어야 동작합니다. 끝에 닿기도 전에 넘어가면 값을 올리고, 끝에서 한참 밀어야 넘어가면 내리세요. 위쪽 번호 버튼으로 언제든 직접 바꿀 수 있습니다.\n\nPC 마우스도 아이패드 쪽 화면 끝에서 더 밀면 아이패드로 넘어갑니다. 반대쪽으로 밀거나 PC에서 Ctrl+Alt+I를 누르면 돌아옵니다. 속도는 아이패드에서 움직일 때만 쓰입니다.")
                     }
                     Section {
                         Picker("패드 형식", selection: $padFormat) {
